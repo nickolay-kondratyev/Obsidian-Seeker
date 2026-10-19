@@ -1245,7 +1245,14 @@ export default class SeekerPlugin extends Plugin {
             //     restarting from zero. Both platforms reach it; mobile stays embed-free.
             //     Only a GENUINELY old index ('stale') falls through to step 2.
             const inPlace = peerRebuilt ? 'not-run' : await this.orchestrator.reconcileIdentityInPlace();
-            const step = identityGateStep({ mobile: isMobilePlatform(), peerRebuilt, inPlace, autoReindexFailed: this.identityAutoReindexFailed });
+            // rebuildBusy is read with NO await before the runFullReindex call below, so it
+            // equals that call's own (synchronous) refusal check: an 'auto-reindex' step
+            // then only returns false on a genuine failure.
+            const step = identityGateStep({
+                mobile: isMobilePlatform(), peerRebuilt, inPlace,
+                autoReindexFailed: this.identityAutoReindexFailed,
+                rebuildBusy: this.fullReindexRunning || this.orchestrator.isWriting(),
+            });
 
             if (step === 'peer-healed') {
                 this.identityHealNotified = false; // healed (silent — background sync)
@@ -1295,8 +1302,9 @@ export default class SeekerPlugin extends Plugin {
                 this.identityAutoReindexFailed = true;
             }
 
-            // Wait state — MOBILE (a phone never bulk-embeds: the jetsam rule) or a
-            // desktop whose auto-rebuild failed (this boot or earlier this session). Mark the index version-stale, fire a
+            // Wait state — MOBILE (a phone never bulk-embeds: the jetsam rule), a
+            // desktop whose auto-rebuild failed (this boot or earlier this session), or
+            // one whose rebuild was refused this round (busy). Mark the index version-stale, fire a
             // one-time toast, and let the search-modal banner carry the action. A
             // still-valid older index stays queryable meanwhile; its stale chunks are
             // invisible-not-wrong (content-addressed ids). A mobile-only vault (no desktop

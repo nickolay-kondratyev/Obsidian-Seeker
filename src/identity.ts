@@ -158,6 +158,10 @@ export function identityHealEligibility(
 //                    and it heals embed-free from the desktop's fresh sidecar. Also a
 //                    desktop whose auto-rebuild already failed this session: the banner
 //                    keeps the manual Reindex button instead of a retry every poll.
+//                    Also a desktop whose rebuild would be REFUSED right now
+//                    (rebuildBusy: another writer grabbed the index during the gate's
+//                    awaits — a manual Reindex, a live flush). Refused is not failed:
+//                    no latch, the next poll retries.
 // 'not-run' = step 1b was skipped because step 1 already healed.
 export type IdentityGateStep = 'peer-healed' | 'stamped' | 'drained' | 'auto-reindex' | 'wait';
 
@@ -166,8 +170,9 @@ export function identityGateStep(i: {
     peerRebuilt: boolean;
     inPlace: 'stale' | 'stamped' | 'drained' | 'not-run';
     autoReindexFailed: boolean;
+    rebuildBusy: boolean;
 }): IdentityGateStep {
     if (i.peerRebuilt) return 'peer-healed';
     if (i.inPlace === 'stamped' || i.inPlace === 'drained') return i.inPlace;
-    return i.mobile || i.autoReindexFailed ? 'wait' : 'auto-reindex';
+    return i.mobile || i.autoReindexFailed || i.rebuildBusy ? 'wait' : 'auto-reindex';
 }

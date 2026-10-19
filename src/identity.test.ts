@@ -298,30 +298,34 @@ describe('identityHealEligibility (in-place heal gate)', () => {
 // desktop's sidecar, with the banner.
 describe('identityGateStep', () => {
     it('desktop + genuinely stale index → auto-reindex', () => {
-        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false })).toBe('auto-reindex');
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false, rebuildBusy: false })).toBe('auto-reindex');
     });
 
     it('desktop + stale index whose auto-rebuild already failed this session → wait', () => {
-        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: true })).toBe('wait');
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: true, rebuildBusy: false })).toBe('wait');
+    });
+
+    it('desktop + stale index while another writer holds the index → wait (refused, not failed)', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false, rebuildBusy: true })).toBe('wait');
     });
 
     it('mobile + genuinely stale index → wait', () => {
-        expect(identityGateStep({ mobile: true, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false })).toBe('wait');
+        expect(identityGateStep({ mobile: true, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false, rebuildBusy: false })).toBe('wait');
     });
 
     it('a peer-sidecar rebuild healed it → peer-healed, no reindex (desktop)', () => {
-        expect(identityGateStep({ mobile: false, peerRebuilt: true, inPlace: 'not-run', autoReindexFailed: false })).toBe('peer-healed');
+        expect(identityGateStep({ mobile: false, peerRebuilt: true, inPlace: 'not-run', autoReindexFailed: false, rebuildBusy: false })).toBe('peer-healed');
     });
 
     it('a peer-sidecar rebuild healed it → peer-healed, no wait (mobile)', () => {
-        expect(identityGateStep({ mobile: true, peerRebuilt: true, inPlace: 'not-run', autoReindexFailed: false })).toBe('peer-healed');
+        expect(identityGateStep({ mobile: true, peerRebuilt: true, inPlace: 'not-run', autoReindexFailed: false, rebuildBusy: false })).toBe('peer-healed');
     });
 
     it('an in-place stamp healed it → stamped, no reindex', () => {
-        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stamped', autoReindexFailed: false })).toBe('stamped');
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stamped', autoReindexFailed: false, rebuildBusy: false })).toBe('stamped');
     });
 
     it('an unstamped index mid-catch-up → drained, no reindex', () => {
-        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'drained', autoReindexFailed: false })).toBe('drained');
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'drained', autoReindexFailed: false, rebuildBusy: false })).toBe('drained');
     });
 });
