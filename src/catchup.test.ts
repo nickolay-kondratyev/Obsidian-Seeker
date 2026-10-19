@@ -295,3 +295,94 @@ describe('drainCatchUp', () => {
         expect(applied).toBe(2);                  // both deletes applied
     });
 });
+
+// Notes before images: OCR-backed image bursts are slow (the desktop OCR pre-pass
+// runs inside reindexDelta), so a sweep bursts every note first and only then the
+// images — core search fills in before OCR starts.
+describe('drainCatchUp notes-before-images ordering', () => {
+    // Records each burst's path list; commits up to maxFiles of what it was passed.
+    function orderHarness(o: { dirty: string[]; deleted?: string[]; maxFiles?: number; neverCommits?: string[] }) {
+        const store = { dirty: [...o.dirty], deleted: [...(o.deleted ?? [])] };
+        const bursts: Array<{ dirty: string[]; deleted: string[] }> = [];
+        const deps: CatchUpDrainDeps = {
+            computeDelta: async () => ({ dirty: [...store.dirty], deleted: [...store.deleted] }),
+            reindexDelta: async (burst, deleted, opts) => {
+                bursts.push({ dirty: [...burst], deleted: [...deleted] });
+                store.deleted = store.deleted.filter(p => !deleted.includes(p));
+                const committable = burst.filter(p => !(o.neverCommits ?? []).includes(p));
+                const committedPaths = committable.slice(0, opts.maxFiles ?? committable.length);
+                store.dirty = store.dirty.filter(p => !committedPaths.includes(p));
+                return { embedded: {}, deferredEmbed: 0, committedPaths };
+            },
+            isHidden: () => false,
+            isSearchActive: () => false,
+            pace: async () => { /* immediate */ },
+            maxFiles: o.maxFiles,
+        };
+        return { deps, store, bursts };
+    }
+
+    it('the first burst carries only notes when the delta mixes notes and images', async () => {
+        // GIVEN a desktop (unbounded) delta with notes and images interleaved
+        const h = orderHarness({ dirty: ['a.png', 'n1.md', 'b.jpg', 'n2.canvas'] });
+        // WHEN the drain runs
+        await drainCatchUp(h.deps);
+        // THEN the first burst is exactly the notes
+        expect(h.bursts[0].dirty.sort()).toEqual(['n1.md', 'n2.canvas']);
+    });
+
+    it('the images are burst after the notes', async () => {
+        // GIVEN a desktop (unbounded) delta with notes and images interleaved
+        const h = orderHarness({ dirty: ['a.png', 'n1.md', 'b.jpg', 'n2.canvas'] });
+        // WHEN the drain runs
+        await drainCatchUp(h.deps);
+        // THEN the second burst is exactly the images
+        expect(h.bursts[1].dirty.sort()).toEqual(['a.png', 'b.jpg']);
+    });
+
+    it('drains a mixed delta to empty', async () => {
+        // GIVEN a mixed delta
+        const h = orderHarness({ dirty: ['a.png', 'n1.md', 'b.jpg', 'n2.md'] });
+        // WHEN the drain runs
+        const { pending } = await drainCatchUp(h.deps);
+        // THEN nothing is left pending
+        expect(pending).toBe(false);
+    });
+
+    it('with mobile caps, every note burst precedes every image burst', async () => {
+        // GIVEN a capped (mobile) drain over 4 notes + 2 images
+        const h = orderHarness({ dirty: ['i1.png', 'n1.md', 'n2.md', 'i2.png', 'n3.md', 'n4.md'], maxFiles: 3 });
+        // WHEN the drain runs
+        await drainCatchUp(h.deps);
+        // THEN the bursts read notes, notes, images
+        const kinds = h.bursts.map(b => (b.dirty.every(p => p.endsWith('.png')) ? 'images' : 'notes'));
+        expect(kinds).toEqual(['notes', 'notes', 'images']);
+    });
+
+    it("the sweep's deletes ride the first (notes) burst", async () => {
+        // GIVEN a mixed delta with a pending delete
+        const h = orderHarness({ dirty: ['a.png', 'n1.md'], deleted: ['gone.md'] });
+        // WHEN the drain runs
+        await drainCatchUp(h.deps);
+        // THEN the delete was applied with the first burst
+        expect(h.bursts[0].deleted).toEqual(['gone.md']);
+    });
+
+    it('a note that never commits does not starve the images', async () => {
+        // GIVEN a note that persistently fails to commit, plus an image
+        const h = orderHarness({ dirty: ['stuck.md', 'a.png'], neverCommits: ['stuck.md'] });
+        // WHEN the drain runs
+        await drainCatchUp(h.deps);
+        // THEN the image still got its burst
+        expect(h.bursts.some(b => b.dirty.includes('a.png'))).toBe(true);
+    });
+
+    it('a note that never commits still leaves the drain pending', async () => {
+        // GIVEN a note that persistently fails to commit, plus an image
+        const h = orderHarness({ dirty: ['stuck.md', 'a.png'], neverCommits: ['stuck.md'] });
+        // WHEN the drain runs
+        const { pending } = await drainCatchUp(h.deps);
+        // THEN it reports pending (a later trigger retries the note) instead of spinning
+        expect(pending).toBe(true);
+    });
+});

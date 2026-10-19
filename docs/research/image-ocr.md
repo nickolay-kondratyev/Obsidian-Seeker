@@ -251,11 +251,17 @@ bytes + the synced OCR cache". Consequences that must be handled explicitly:
   `chunksFor` is sync and takes a string. Add a `contentFor(file)` step ahead
   of it: `.md`/`.base`/`.canvas` → `cachedRead`; image → hash (per the §4
   no-re-read rule) → cache lookup → hit = text, miss = UNKNOWN on every
-  platform (never a synchronous engine call). On desktop, before the embed
-  loop of `reindexAll` / the delta path starts, an `ocrPrepass(files)` runs
-  the engine over the pass's images that have no record, writes records, and
-  tears the iframe down; the embed loop then sees only cache hits. This is
-  what makes peak memory = max(engines) rather than the sum, keeps the
+  platform (never a synchronous engine call). On desktop, before the delta
+  path's embed loop starts, an `ocrPrepass(files)` runs the engine over the
+  pass's images that have no record, writes records, and tears the iframe
+  down; the embed loop then sees only cache hits. Notes before OCR: a full
+  `reindexAll` embeds the NOTES first (its 'full' pass carries no images) and
+  then indexes the images through that delta path, and the catch-up drain
+  bursts every note before any image — so core note search never waits on
+  minutes of OCR. Trade-off: the warm embedder (~100 MB) now coexists with the
+  OCR heap during the image phase of a full reindex too, as it already did on
+  the delta path; the OCR heap still never overlaps the notes' embed
+  high-water mark. This keeps peak memory well below the sum, keeps the
   engine touchpoint to ONE call site, and makes every chunk-production site
   (`reChunkLive`, `collectLiveIds`, `dedupViaSidecar`, `carryOverHydrate`,
   computeDelta `check-bytes`, `embedAndCommitFiles`) identical on desktop and

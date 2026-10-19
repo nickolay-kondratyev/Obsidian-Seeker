@@ -2088,6 +2088,12 @@ export default class SeekerPlugin extends Plugin {
             // ship should toast/banner again. (Without this, identityHealNotified could
             // stay latched until the next poll's identityMatches clears it.)
             this.identityHealNotified = false;
+            // The image phase (notes first, then images — see reindexAll) ABORTS on a
+            // live query rather than pausing, so a search during OCR leaves images
+            // dirty. Hand any leftovers to the drain; a no-op (one empty diff) when
+            // the reindex finished everything.
+            this.catchUpPending = true;
+            this.runCatchUp();
             return true;
         } catch (e) {
             await this.logger.appendError('seeker-full-reindex', e);

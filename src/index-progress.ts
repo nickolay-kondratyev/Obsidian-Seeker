@@ -58,11 +58,14 @@ export class IndexProgressEmitter {
 // Pure label for the settings card (see settings-tab.ts):
 //   embed, no images:   "80 / 90 notes"
 //   embed, with images: "80 / 90 notes · 10 / 30 images"
+//   embed, images only: "10 / 30 images"  (a full reindex's image phase runs after the notes)
 //   ocr:                "OCR 3 / 12 images"
 // Counts are thousands-grouped to match the settings card's other figures.
 export function progressLabel(e: IndexProgressEvent): string {
     const n = (x: number) => x.toLocaleString();
     if (e.phase === 'ocr') return `OCR ${n(e.images.done)} / ${n(e.images.total)} images`;
     const notes = `${n(e.notes.done)} / ${n(e.notes.total)} notes`;
-    return e.images.total > 0 ? `${notes} · ${n(e.images.done)} / ${n(e.images.total)} images` : notes;
+    const images = `${n(e.images.done)} / ${n(e.images.total)} images`;
+    if (e.images.total === 0) return notes;
+    return e.notes.total === 0 ? images : `${notes} · ${images}`;
 }

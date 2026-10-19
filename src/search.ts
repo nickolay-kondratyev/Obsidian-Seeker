@@ -195,6 +195,28 @@ export function shouldIndexPath(app: App, settings: SeekerSettings, path: string
     return true;
 }
 
+// The full-reindex summary across its two phases (the notes 'full' pass + the
+// image delta, see reindexAll). Files, chunks and wall time add up so the end
+// toast covers the images too; throughput, checks and the pass verdict stay the
+// notes pass's — the image delta logs its own index-complete entry with its own
+// checks. Image files count by committedPaths (embedded + sidecar-hydrated), the
+// delta's real-progress set; `embedded` is null when nothing needed an embed.
+export function withImagePhase(
+    notes: IndexCompleteEntry,
+    images: { embedded: IndexCompleteEntry | null; committedPaths: string[] },
+    imagesWallMs: number,
+): IndexCompleteEntry {
+    return {
+        ...notes,
+        filesIndexed: notes.filesIndexed + images.committedPaths.length,
+        committedFilePaths: [...notes.committedFilePaths, ...images.committedPaths],
+        chunksIndexed: notes.chunksIndexed + (images.embedded?.chunksIndexed ?? 0),
+        vectorsWritten: notes.vectorsWritten + (images.embedded?.vectorsWritten ?? 0),
+        filesSkippedError: notes.filesSkippedError + (images.embedded?.filesSkippedError ?? 0),
+        totalDurationMs: parseFloat((notes.totalDurationMs + imagesWallMs).toFixed(2)),
+    };
+}
+
 // Per-call recency override for search() — the seeker:search CLI's
 // recencyWeight/recencyHalflife params (main.ts). Either field may be absent
 // (only one of the two CLI params given); absent means "use this.settings
@@ -414,19 +436,40 @@ export class SearchOrchestrator {
     // stacking guard in the seconds-long window between the mutex releasing and
     // the whole-corpus flush landing, and the first pass's chained flush would
     // then append the entire prior corpus as litter behind the second's
-    // clearDevice. Searches and deltas never consult this, so folding the flush
-    // in does not re-serialize what 1C unlocked.
+    // clearDevice. The same holds for a full reindex's off-mutex image phase
+    // (fullReindexesInFlight). Searches and deltas never consult this, so folding
+    // these in does not re-serialize what 1C unlocked.
     isWriting(): boolean {
-        return this.coord.isWriting() || this.sidecarFlushesInFlight > 0;
+        return this.coord.isWriting() || this.sidecarFlushesInFlight > 0 || this.fullReindexesInFlight > 0;
     }
 
     // Full reindex. Drops the database, walks all markdown, re-embeds everything.
     // Serialized against deltas via the write mutex (a delta mid-nuke would throw).
+    // Two phases, notes first: the 'full' pass (under the mutex) embeds the notes;
+    // then the images ride the delta path (OCR pre-pass off the mutex, then embed).
+    // The image phase uses DELTA semantics for shouldContinue — it ABORTS on a live
+    // query instead of pausing — so leftover images stay dirty for the caller's
+    // catch-up drain (main.ts kicks one after every full reindex).
     async reindexAll(onProgress?: (msg: string) => void, opts: { shouldContinue?: () => boolean } = {}): Promise<IndexCompleteEntry> {
+        // Counted into isWriting() across BOTH phases: between them (the OCR pre-pass
+        // runs off the mutex) the coordinator alone reads idle, and a second full
+        // reindex must not stack into that gap.
+        this.fullReindexesInFlight++;
+        try {
+            return await this.reindexAllPhases(onProgress, opts);
+        } finally {
+            this.fullReindexesInFlight--;
+        }
+    }
+
+
+    private async reindexAllPhases(onProgress: ((msg: string) => void) | undefined, opts: { shouldContinue?: () => boolean }): Promise<IndexCompleteEntry> {
         let result: IndexCompleteEntry;
+        let imagePaths: string[];
         try {
             const inner = await this.coord.runExclusive(() => this.reindexAllInner(onProgress, opts.shouldContinue));
             result = inner.entry;
+            imagePaths = inner.imagePaths;
             // 1C: the pass only PACKAGED its sidecar flush; run it now that the
             // mutex has released, still awaited so "reindexAll resolved ⇒ sidecar
             // flushed" holds for every caller.
@@ -445,9 +488,24 @@ export class SearchOrchestrator {
             throw e;
         }
         // Off the mutex: re-warm reads the committed index; a search arriving
-        // first just does the same build itself (see warmCaches).
+        // first just does the same build itself (see warmCaches). Warmed BEFORE
+        // the image phase so note search is hot while OCR runs; the image delta
+        // then patches (or invalidates) the caches like any other delta.
         void this.warmCaches('full-reindex');
-        return result;
+        if (imagePaths.length === 0) return result;
+        const imagesStart = performance.now();
+        try {
+            // reindexDelta resolves only after its own sidecar flush, so "reindexAll
+            // resolved ⇒ sidecar flushed" still holds across both phases.
+            const images = await this.reindexDelta(imagePaths, [], { embed: true, shouldContinue: opts.shouldContinue, onProgress });
+            return withImagePhase(result, images, performance.now() - imagesStart);
+        } catch (e) {
+            // The notes index is complete and valid; an image-phase failure must not
+            // report the whole reindex as failed. The images stay dirty, so the
+            // catch-up drain retries them.
+            await this.logger.appendError('reindexAll-images', e).catch(() => {});
+            return result;
+        }
     }
 
     // Rate-limited (5 min) storage-full toast — catch-up bursts re-trip the quota
@@ -489,6 +547,10 @@ export class SearchOrchestrator {
     // Jobs enqueued or running. Folded into isWriting() so the busy/stacking
     // guards treat an in-flight flush as "still indexing" (see isWriting).
     private sidecarFlushesInFlight = 0;
+    // Full reindexes running (either phase). Folded into isWriting() for the gap
+    // between the notes pass and the image phase, when neither the mutex nor a
+    // flush is held (see reindexAll).
+    private fullReindexesInFlight = 0;
 
     private flushSidecarAfterPass(job: SidecarFlushJob | null): Promise<void> {
         if (!job) return Promise.resolve();
@@ -572,7 +634,7 @@ export class SearchOrchestrator {
         }
     }
 
-    private async reindexAllInner(onProgress?: (msg: string) => void, shouldContinue?: () => boolean): Promise<{ entry: IndexCompleteEntry; sidecarJob: SidecarFlushJob | null }> {
+    private async reindexAllInner(onProgress?: (msg: string) => void, shouldContinue?: () => boolean): Promise<{ entry: IndexCompleteEntry; sidecarJob: SidecarFlushJob | null; imagePaths: string[] }> {
         const overallStart = performance.now();
         const memBefore = await snapshotMemory();
 
@@ -582,8 +644,8 @@ export class SearchOrchestrator {
         this.unreadableQuarantine.clear();
         // The image hash memo is pass-scoped (docs/research/image-ocr.md §5):
         // clear it so a prior pass's hash can never serve a since-edited image.
-        // ocrPrepass (Phase 2, run inside this pass before the embed loop)
-        // repopulates it for the embed loop.
+        // The image phase's ocrPrepass (reindexAll, after this notes pass)
+        // repopulates it for its embed loop.
         this.ocrHashMemo.clear();
 
         // Reset. Close our long-lived connection first so deleteDatabase
@@ -635,17 +697,19 @@ export class SearchOrchestrator {
         files.sort((a, b) => b.stat.mtime - a.stat.mtime);
         await this.emitProgress('scan', 0, files.length, 0, performance.now() - overallStart);
 
-        // OCR pre-pass BEFORE the embed loop (desktop-only, no-op otherwise): fills
-        // the OCR cache for this pass's images and tears its iframe down, so the
-        // embed loop below sees only cache hits and the OCR + embed heaps never
-        // coexist (peak memory = max, not sum — docs/research/image-ocr.md §5).
-        await this.ocrPrepass(files, { onProgress });
+        // Notes first: this full pass embeds only the notes (md/base/canvas). The
+        // images go back to reindexAll, which indexes them through the delta path
+        // AFTER this pass releases the mutex — that path runs the minutes-long OCR
+        // pre-pass off the mutex and only then embeds, so core note search never
+        // waits on OCR (docs/research/image-ocr.md §5).
+        const notes = files.filter(f => !isIndexableImagePath(f.path));
+        const imagePaths = files.filter(f => isIndexableImagePath(f.path)).map(f => f.path);
 
         // shouldContinue in full mode = the soft preempt (pause/resume between
         // files while the user searches — see embedAndCommitFiles' budget comment).
         // The engine's sidecar flush comes back PACKAGED (1C) and rides through to
         // reindexAll, which runs it after the mutex releases.
-        const result = await this.embedAndCommitFiles(files, 'full', onProgress, overallStart, memBefore, { shouldContinue });
+        const result = await this.embedAndCommitFiles(notes, 'full', onProgress, overallStart, memBefore, { shouldContinue });
 
         // Bump dataGeneration on COMPLETION. main.ts invalidates once BEFORE the
         // reindex, but a search firing during the rebuild then caches the frame /
@@ -655,7 +719,7 @@ export class SearchOrchestrator {
         // only — no chunk-count belt-and-braces like BM25 has). Invalidating here
         // forces the next search to rebuild against the complete index.
         this.invalidateBm25Cache();
-        return result;
+        return { entry: result.entry, sidecarJob: result.sidecarJob, imagePaths };
     }
 
     // The shared embed + commit engine behind both reindexAll (whole vault, after

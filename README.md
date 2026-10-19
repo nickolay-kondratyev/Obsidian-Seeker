@@ -46,6 +46,7 @@ Seeker embeds your notes with a local embedding model (by default the IBM Granit
 Seeker can read the text in your images — screenshots, photos of whiteboards, scanned pages — so it turns up in search. It is **on by default**; toggle it under **Settings → Index (advanced) → Index text in images (OCR)**.
 
 - **Desktop only does the work.** A desktop runs the OCR engine in the background; phones and tablets never run it. They read the extracted text a desktop already OCR'd and synced, so images become searchable everywhere without draining a phone's battery.
+- **Notes first, images after.** Indexing finishes your notes before it starts reading images, so note search works while OCR is still running.
 - **Each image is read once, then cached and synced.** The extracted text is stored one small file per image under `<your index folder>/ocr/` inside the vault, so it syncs with everything else and no image is ever OCR'd twice across your devices.
 - **Formats.** `png`, `jpg`, `webp`, `gif` and `bmp` are supported. `svg` and `heic`/`heif` are skipped (the settings tab shows how many).
 - **Languages.** By default Seeker picks your Obsidian language plus English. You can set an explicit list of [tesseract language codes](https://tesseract-ocr.github.io/tessdoc/Data-Files-in-different-versions.html) (e.g. `eng deu fra`) in settings. Each language pack downloads once (see Network Use) and is cached like the model. Changing the languages never re-OCRs images already cached — use **Rebuild OCR cache** for that.

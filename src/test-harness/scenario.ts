@@ -156,11 +156,10 @@ export class Scenario {
         if (opts.ocrEngine) this.orch.setOcrEngine(opts.ocrEngine);
     }
 
-    // Run the desktop OCR pre-pass over every live indexable file, then a cold
-    // build — the real desktop order (pre-pass fills the cache, the embed loop
-    // sees only hits). Returns after the index reflects the OCR'd images.
+    // A cold build with OCR wired — the real desktop order: reindexAll embeds the
+    // notes, then runs the OCR pre-pass over the images and embeds them. Returns
+    // after the index reflects the OCR'd images.
     async ocrColdStart(): Promise<void> {
-        await this.orch.ocrPrepass(this.vault.getFiles());
         await this.orch.reindexAll();
     }
 

@@ -1,8 +1,8 @@
 // Cross-module wiring: the REAL SearchOrchestrator emits structured index-progress
 // events (index-progress.ts) through a full pass on the tier-2 harness. Pins the
-// per-type (notes vs images) totals + counts and the ocr-before-embed ordering that
-// no unit test on the pure emitter can see. Boot pattern copied from
-// image-indexing.test.ts.
+// per-type (notes vs images) totals + counts and the notes → ocr → image-embed
+// ordering of a full reindex that no unit test on the pure emitter can see. Boot
+// pattern copied from image-indexing.test.ts.
 import { describe, it, expect, afterEach } from 'vitest';
 import { Scenario, fakeOcrEngine, encodeImage } from './test-harness/scenario';
 import type { IndexProgressEvent } from './index-progress';
@@ -29,7 +29,6 @@ describe('index-progress wiring (SearchOrchestrator → IndexProgressEvent)', ()
         if (opts.images) {
             s.vault.writeImage('one.png', encodeImage('screenshot text alpha bravo charlie'), 1300);
             s.vault.writeImage('two.png', encodeImage('screenshot text delta echo foxtrot'), 1400);
-            await s.orch.ocrPrepass(s.vault.getFiles());
         }
         await s.coldStart();
         return { events, s };
@@ -60,18 +59,28 @@ describe('index-progress wiring (SearchOrchestrator → IndexProgressEvent)', ()
     });
 
     it('the last embed event reports the image total with images enabled', async () => {
-        // GIVEN a cold build over three notes and two images (OCR pre-passed)
+        // GIVEN a cold build over three notes and two images
         const { events } = await runAndCollect({ images: true });
         // WHEN / THEN the final event carries the two-image total
         expect(embeds(events).at(-1)!.images.total).toBe(2);
     });
 
-    it('emits an ocr event carrying the image total before the first embed event', async () => {
+    it('emits an ocr event carrying the image total before the first image embed event', async () => {
         // GIVEN a cold build with images enabled
         const { events } = await runAndCollect({ images: true });
-        // WHEN we split the stream at the first embed event
-        const firstEmbedIdx = events.findIndex(e => e.phase === 'embed');
+        // WHEN we split the stream at the first embed event that counts images
+        const firstImageEmbedIdx = events.findIndex(e => e.phase === 'embed' && e.images.total > 0);
         // THEN an ocr event with the image count preceded it
-        expect(events.slice(0, firstEmbedIdx).some(e => e.phase === 'ocr' && e.images.total === 2)).toBe(true);
+        expect(events.slice(0, firstImageEmbedIdx).some(e => e.phase === 'ocr' && e.images.total === 2)).toBe(true);
+    });
+
+    it('all notes are committed before the first ocr event (notes before OCR)', async () => {
+        // GIVEN a cold build with images enabled
+        const { events } = await runAndCollect({ images: true });
+        // WHEN we take the last embed event before OCR starts
+        const firstOcrIdx = events.findIndex(e => e.phase === 'ocr');
+        const lastNotesEmbed = events.slice(0, firstOcrIdx).filter(e => e.phase === 'embed').at(-1)!;
+        // THEN every note was already committed
+        expect(lastNotesEmbed.notes.done).toBe(3);
     });
 });

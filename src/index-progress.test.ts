@@ -71,6 +71,13 @@ describe('progressLabel', () => {
         expect(progressLabel(e)).toBe('80 / 90 notes · 10 / 30 images');
     });
 
+    it('labels an images-only embed pass (the image phase after the notes) without a 0 / 0 notes part', () => {
+        // GIVEN an embed event carrying images only
+        const e = embedEvent({ notes: { done: 0, total: 0 }, images: { done: 10, total: 30 } });
+        // WHEN / THEN
+        expect(progressLabel(e)).toBe('10 / 30 images');
+    });
+
     it('labels an ocr pre-pass event', () => {
         // GIVEN an ocr event
         const e: IndexProgressEvent = { phase: 'ocr', notes: { done: 0, total: 0 }, images: { done: 3, total: 12 }, paused: false };

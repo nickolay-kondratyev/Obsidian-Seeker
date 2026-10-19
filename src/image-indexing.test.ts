@@ -298,3 +298,65 @@ describe('pass-scoped hash memo is validated against the live mtime (§5 / §4 T
         expect((await s.store.getFileRecord('shot.png'))?.contentHash).toBe(await hashOf(v3));
     });
 });
+
+// Notes before OCR: a full reindex commits every note BEFORE the OCR engine runs,
+// so core search works while minutes of OCR are still ahead (image-ocr.md §5).
+describe('full reindex indexes notes before OCR', () => {
+    let active: Scenario | null = null;
+    afterEach(async () => { await active?.teardown(); active = null; });
+
+    const NOTE_BODY = 'the quarterly product roadmap lists the milestones for shipping the search feature';
+    const IMAGE_TEXT = 'whiteboard photo listing the milestones for shipping the search feature';
+
+    // An engine that snapshots, at its first ocr() call, whether the note is already indexed.
+    function probingEngine(s: () => Scenario): OcrEngine & { noteIndexedAtFirstOcr: boolean | null } {
+        const inner = fakeOcrEngine();
+        return {
+            ...inner,
+            noteIndexedAtFirstOcr: null,
+            async ocr(bytes: ArrayBuffer): Promise<OcrResult> {
+                if (this.noteIndexedAtFirstOcr === null) {
+                    this.noteIndexedAtFirstOcr = (await s().store.getFileRecord('note.md')) !== undefined;
+                }
+                return inner.ocr(bytes);
+            },
+        };
+    }
+
+    const bootMixed = async (engine?: OcrEngine): Promise<Scenario> => {
+        const s = new Scenario();
+        await s.boot(OCR_SETTINGS, { indexDir: DIR, ocrEngine: engine ?? fakeOcrEngine() });
+        active = s;
+        s.vault.write('note.md', NOTE_BODY, 1000);
+        s.vault.writeImage('shot.png', encodeImage(IMAGE_TEXT), 2000);   // newer than the note
+        return s;
+    };
+
+    it('the note is committed before the first OCR call', async () => {
+        // GIVEN a vault with a note and a (newer) image, OCR wired
+        const engine = probingEngine(() => s);
+        const s = await bootMixed(engine);
+        // WHEN a full reindex runs
+        await s.orch.reindexAll();
+        // THEN the note was already indexed when OCR started
+        expect(engine.noteIndexedAtFirstOcr).toBe(true);
+    });
+
+    it('the image is indexed by the time reindexAll resolves', async () => {
+        // GIVEN a vault with a note and an image, OCR wired
+        const s = await bootMixed();
+        // WHEN a full reindex runs
+        await s.orch.reindexAll();
+        // THEN the image has its record too
+        expect(await s.store.getFileRecord('shot.png')).toBeDefined();
+    });
+
+    it('the returned summary counts the images alongside the notes', async () => {
+        // GIVEN a vault with a note and an image, OCR wired
+        const s = await bootMixed();
+        // WHEN a full reindex runs
+        const entry = await s.orch.reindexAll();
+        // THEN the summary's file count covers both
+        expect(entry.filesIndexed).toBe(2);
+    });
+});
