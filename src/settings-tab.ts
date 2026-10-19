@@ -1041,12 +1041,12 @@ export class SeekerSettingTab extends PluginSettingTab {
     }
 
     // The confirm sentence for a destructive switch. Model-agnostic; states the target,
-    // that the index is deleted (with the note count), and the CONSENT-GATED peer
-    // behavior — never "other devices rebuild automatically" (plan "Cross-device
-    // behavior": the identity cascade is gated, peers sync a sidecar or show a banner).
+    // that the index is deleted (with the note count), and the peer behavior of the
+    // identity cascade (main.ts enforceIndexIdentity): peers sync the new sidecar;
+    // without one yet, a desktop rebuilds on its own and a phone shows a banner.
     private switchConfirmText(repo: string): string {
         const n = collectIndexableFiles(this.app.vault, this.s).length;
-        return `Switch to ${repo}? Seeker deletes the current index (${n.toLocaleString()} note${n === 1 ? '' : 's'}) and re-embeds everything with the new model on this device. Other devices sync the new index from this one (when the shared index is on) or show a reindex banner, and each one downloads the new model on its next search — phones included.`;
+        return `Switch to ${repo}? Seeker deletes the current index (${n.toLocaleString()} note${n === 1 ? '' : 's'}) and re-embeds everything with the new model on this device. Other devices sync the new index from this one (when the shared index is on); until it arrives, other desktops rebuild on their own and phones show a reindex banner. Each device downloads the new model on its next search — phones included.`;
     }
 
     private renderModelAdvanced(containerEl: HTMLElement): void {

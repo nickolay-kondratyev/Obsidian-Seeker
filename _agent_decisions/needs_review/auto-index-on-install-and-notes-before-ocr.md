@@ -51,6 +51,37 @@ notes prior to going to OCR image indexing so that we can get core search workin
   ranking input). The settings card shows the notes bar, then "OCR n / m images", then an
   images-only bar.
 
+## 3. Desktop auto-reindex of a version-stale index (human decision)
+
+Human: "if the embedding related version changed we MUST re-index otherwise we may be
+getting wrong results so when we detect such changes we need to re-index automatically."
+
+- **What:** `enforceIndexIdentity` (main.ts) keeps its embed-free heals first on both
+  platforms (1. peer-sidecar rebuild, 1b. in-place stamp). When neither applies (a
+  genuinely old index), a DESKTOP now runs a full reindex with no confirm (toast: "the
+  search index format changed in this update, so it is rebuilding now — notes first").
+  Mobile is unchanged: banner + toast, waits for a desktop's sidecar (jetsam rule). The
+  step mapping is the pure `identityGateStep` in `src/identity.ts` (unit-tested).
+- **Trade-off accepted:** search is partial while the rebuild runs (recency-first, notes
+  before images). That is exactly why the 2026-06-23 decision made it opt-in; the human
+  now accepts it because results across mismatched embedding versions are wrong, not
+  merely stale.
+- **No stacking:** the rebuild is awaited inside the gate with `identityHealInFlight`
+  held, so the 5-min poll re-entering reads "handled"; `runFullReindex`'s
+  `fullReindexRunning` + `isWriting()` guards are the second line. Plugin load is not
+  blocked (the gate runs in the onload IIFE / the poll).
+- **Failure:** if the rebuild fails, the gate falls back to today's degraded/syncing
+  banner + toast, so the manual Reindex button is still there.
+- **Judgement calls:**
+  - The desktop rebuilds even when a peer's sidecar is present but not yet current
+    ("syncing"). Waiting could avoid a duplicate re-embed, but the human's rule is that
+    stale results are wrong; the rebuild starts immediately.
+  - Only with the sidecar on (default, hidden setting): sidecar-off keeps the legacy
+    warn-only drift check (`warnOnModelIndexDrift`), as before.
+  - A model switch on another device (feature currently hidden) now makes other
+    desktops rebuild on their own when the new sidecar hasn't arrived; the switch
+    confirm copy and src/CLAUDE.md say so.
+
 ## Follow-up worth considering
 
 - The search modal's empty-index screen ("Open Seeker settings to index") is still shown

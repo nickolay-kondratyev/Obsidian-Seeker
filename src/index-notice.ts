@@ -10,9 +10,10 @@
 //   • peer syncing → SYNCING. Another device already holds a current index that hasn't
 //                    finished syncing down; this device heals from it embed-free on the
 //                    next poll. Calm, no action — an info banner with no button.
-//   • no peer      → STALE, action needed. No peer index is coming (e.g. a single-device
-//                    or mobile-only vault), so only an explicit reindex recovers it. A
-//                    warning banner whose button opens Settings.
+//   • no peer      → STALE, action needed. No peer index is coming (e.g. a mobile-only
+//                    vault, or a desktop whose automatic rebuild failed — a desktop
+//                    otherwise rebuilds a stale index itself), so only an explicit
+//                    reindex recovers it. A warning banner whose button opens Settings.
 // NOTE the split is the peer signal, NOT indexHealth: the local drift-recovery ladder also
 // sets indexHealth='recovering', and that case must stay silent (no false "syncing" claim).
 //

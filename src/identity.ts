@@ -147,3 +147,24 @@ export function identityHealEligibility(
     if (meta.modelId !== live.modelId || meta.embeddingDim !== live.dim) return 'stale'; // cross-model guard
     return 'eligible';
 }
+
+// The identity gate's next step once its embed-free heals have run (main.ts
+// enforceIndexIdentity: 1. peer-sidecar rebuild, 1b. in-place stamp, only when 1
+// found no matching peer). A peer or in-place heal ends the gate. A GENUINELY old
+// index ('stale') serves wrong results — mismatched embedding versions — so:
+//   'auto-reindex' — desktop rebuilds it right away, no confirm (search is partial
+//                    while it runs; accepted, since stale results are wrong).
+//   'wait'         — a phone never bulk-embeds (the jetsam rule): banner + toast,
+//                    and it heals embed-free from the desktop's fresh sidecar.
+// 'not-run' = step 1b was skipped because step 1 already healed.
+export type IdentityGateStep = 'peer-healed' | 'stamped' | 'drained' | 'auto-reindex' | 'wait';
+
+export function identityGateStep(i: {
+    mobile: boolean;
+    peerRebuilt: boolean;
+    inPlace: 'stale' | 'stamped' | 'drained' | 'not-run';
+}): IdentityGateStep {
+    if (i.peerRebuilt) return 'peer-healed';
+    if (i.inPlace === 'stamped' || i.inPlace === 'drained') return i.inPlace;
+    return i.mobile ? 'wait' : 'auto-reindex';
+}

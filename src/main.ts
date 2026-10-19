@@ -22,7 +22,7 @@ import { LocalEmbedder, LEGACY_ENGLISH_MODEL_ID } from './embedder';
 import { activeModelSpec, evictStaleModelCaches, deleteModelCaches, probeModelDownloaded } from './model-registry';
 import { poolingConfigUrl, revisionInfoUrl, parsePoolingConfig, parseRevisionSha } from './model-candidate';
 import { ModelCandidateValidator, type ModelCandidate, type ModelValidation } from './model-validate';
-import { pluginIdentity, identityMatches, identityFromMeta } from './identity';
+import { pluginIdentity, identityMatches, identityFromMeta, identityGateStep } from './identity';
 import { sweepOrphanTmpFiles } from './sidecar';
 import type { SeekerSettings, IndexCompleteEntry, ModelDeliveryEntry, ModelOverride, Pooling } from './types';
 import { DEFAULT_SETTINGS, migrateSettings } from './types';
@@ -100,6 +100,7 @@ const BULK_DELTA_THRESHOLD = 50;
 // unexpected background job, so they stay up a little longer than a click's echo.
 const AUTO_INDEX_NOTICE_MS = 8000;
 const FIRST_BUILD_NOTICE = 'Seeker: building your search index in the background — notes first, then images. Search fills in as it goes.';
+const INDEX_REBUILDING_NOTICE = 'Seeker: the search index format changed in this update, so it is rebuilding now — notes first. Search fills in as it goes.';
 
 // reconcileOnLoad's startup diff, handed to maybeAutoIndexOnLoad.
 interface StartupDeltaSummary {
@@ -544,14 +545,12 @@ export default class SeekerPlugin extends Plugin {
             //   • an unstamped-but-current index was 'drained' (an interrupted first
             //     build) — its remaining files are never-indexed, so the auto-index
             //     below picks them up, or
-            //   • the index is version-stale and BOTH platforms are WAITING for an
-            //     explicit reindex (consent-gated, 2026-06-23 — no more desktop
-            //     auto-reindex). We must not re-chunk onto a stale-id index here, so
-            //     while-off external edits to notes the user never opens stay deferred
-            //     until they hit “Reindex now” (a full rebuild catches everything up).
-            //     In-session edits still index live via the flushDirty event path, so
-            //     the gap is only un-touched, externally-changed notes — an accepted
-            //     freshness trade for not auto-nuking, and the banner says so.
+            //   • the index was version-stale: a desktop just rebuilt it (a full
+            //     reindex catches everything up), or a phone is WAITING for a
+            //     desktop's sidecar (banner). We must not re-chunk onto a stale-id
+            //     index here, so on the phone while-off external edits to notes the
+            //     user never opens stay deferred until it heals. In-session edits still
+            //     index live via the flushDirty event path.
             const startupDelta = identityHandled ? null : await this.reconcileOnLoad();
             // Desktop: index what was never indexed (fresh install, an interrupted first
             // build, files added while Seeker was off) without waiting for a search or
@@ -1174,7 +1173,8 @@ export default class SeekerPlugin extends Plugin {
     // The active replacement for warn-only drift: when the local index's stored
     // identity (chunker/model/revision/dim) differs from this build's, the index is
     // provably stale, so heal it WITHOUT user commands. Order: hydrate from a matching
-    // peer (embed-free, both platforms) → else desktop auto full-reindex / mobile wait
+    // peer (embed-free, both platforms) → embed-free in-place stamp when merely
+    // unstamped → else desktop auto full-reindex (no confirm) / mobile wait
     // (mobile never bulk-embeds = no jetsam; the 5-min poll retries until a desktop
     // publishes a current sidecar). Returns true when it took over the index (the
     // caller then skips the normal catch-up). Runs off pluginIdentity(activeModelSpec)
@@ -1222,37 +1222,41 @@ export default class SeekerPlugin extends Plugin {
                 ` → build chunker=${cur.chunkerVersion} model=${cur.modelId} rev=${cur.revision} dim=${cur.dim}`)).catch(() => {});
         }
 
+        // Held for the WHOLE gate, including a desktop auto-reindex below (awaited):
+        // the 5-min poll re-entering mid-rebuild then reads "handled" and never stacks
+        // a second rebuild (runFullReindex's isWriting guard is the second line).
         this.identityHealInFlight = true;
         try {
             // 1. Both platforms: hydrate from a matching-identity peer first (embed-free).
             //    rebuildFromSidecar nukes+stamps+hydrates ONLY if a compatible producer
             //    exists; otherwise it returns acceptedProducers:0 without touching the index.
             const rebuilt = await this.orchestrator.rebuildFromSidecar();
-            if (rebuilt && rebuilt.acceptedProducers > 0) {
+            const peerRebuilt = !!rebuilt && rebuilt.acceptedProducers > 0;
+            // 1b. No matching peer. Before any re-embed, try the embed-free in-place
+            //     heal: an index that is merely UNSTAMPED but provably current (same
+            //     model+dim, files unchanged — the cold-build identity bug, PR #43) is
+            //     stamped in seconds instead of a ~7-min nuke+re-embed, and an
+            //     interrupted attempt resumes (re-runs the seconds-long proof) instead of
+            //     restarting from zero. Both platforms reach it; mobile stays embed-free.
+            //     Only a GENUINELY old index ('stale') falls through to step 2.
+            const inPlace = peerRebuilt ? 'not-run' : await this.orchestrator.reconcileIdentityInPlace();
+            const step = identityGateStep({ mobile: isMobilePlatform(), peerRebuilt, inPlace });
+
+            if (step === 'peer-healed') {
                 this.identityHealNotified = false; // healed (silent — background sync)
-                // A current-version peer existed: the fleet self-heals embed-free even
-                // with desktop auto-reindex gone. Clear any version banner this device
-                // was showing while it waited.
+                // A current-version peer existed: the fleet self-heals embed-free. Clear
+                // any version banner this device was showing while it waited.
                 if (this.degradedReason === 'version') { this.indexHealth = 'healthy'; this.degradedReason = null; this.peerSyncPending = false; }
                 return true;
             }
-
-            // 1b. No matching peer. Before the destructive fallback, try the embed-free
-            //     in-place heal: an index that is merely UNSTAMPED but provably current
-            //     (same model+dim, files unchanged — the cold-build identity bug, PR #43)
-            //     is stamped in seconds instead of a ~7-min nuke+re-embed, and an
-            //     interrupted attempt resumes (re-runs the seconds-long proof) instead of
-            //     restarting from zero. Both platforms reach it; mobile stays embed-free.
-            //     Only a GENUINELY old index ('stale') falls through to the rebuild/wait.
-            const healed = await this.orchestrator.reconcileIdentityInPlace();
-            if (healed === 'stamped') {
+            if (step === 'stamped') {
                 this.identityHealNotified = false;
                 this.indexHealth = 'healthy';
                 this.degradedReason = null;
                 this.peerSyncPending = false;
                 return true;
             }
-            if (healed === 'drained') {
+            if (step === 'drained') {
                 // Healed enough to stop the destructive loop, but a few edits are deferred
                 // (mobile / model not yet loaded): the index isn't fully current, so leave
                 // it degraded — the catch-up drain + a later poll finish and stamp it.
@@ -1268,24 +1272,29 @@ export default class SeekerPlugin extends Plugin {
                 return true;
             }
 
-            // 2. No matching peer and a genuinely old index. CONSENT-GATED (2026-06-23):
-            //    NEITHER platform auto-reindexes here anymore. We only mark the index
-            //    version-stale, fire a one-time warning toast, and let the search-modal
-            //    banner carry the action. Rationale:
-            //      • Desktop auto-nuke silently degraded the user's search mid-rebuild
-            //        (recency-first partial results with no explanation) — a surprise
-            //        the user never opted into. The banner makes the state honest and
-            //        hands them the trigger (decision: reverse the old auto-reindex).
-            //      • Mobile already waited; now it gets the SAME banner, not just a toast.
-            //    The embed-free heals above (peer sidecar / in-place stamp) still run
-            //    automatically every poll, so a fleet where ANY device reindexes still
-            //    converges for free — only the expensive re-embed needs consent.
-            //    A still-valid older index stays fully queryable in the meantime; its
-            //    stale chunks are invisible-not-wrong (content-addressed ids).
-            //    KNOWN trade: a vault used ONLY from mobile (no desktop ever clicks
-            //    Reindex, and a phone never bulk-embeds — the jetsam rule) stays degraded
-            //    indefinitely. Intentional: an honest banner beats a surprise auto-nuke,
-            //    and the embed-free heal still converges it the moment any desktop reindexes.
+            // 2. No matching peer and a genuinely old index: its vectors / chunk ids come
+            //    from a different embedding version, so its results are WRONG, not just
+            //    stale. DESKTOP rebuilds it automatically, no confirm (2026-10-19, human
+            //    decision — reverses the 2026-06-23 consent gate). Accepted trade: search
+            //    is partial while the rebuild runs (recency-first, notes before images;
+            //    the start toast says so) — the reason 2026-06-23 had made it opt-in.
+            //    Awaited: we are already off the load path (onload IIFE / poll), and
+            //    holding identityHealInFlight across it is the no-stacking guarantee.
+            //    The rebuild publishes this desktop's sidecar, which heals phones
+            //    embed-free (step 1 on their next poll).
+            if (step === 'auto-reindex') {
+                const rebuiltLocally = await this.runFullReindex({ skipConfirm: true, startNotice: INDEX_REBUILDING_NOTICE });
+                if (rebuiltLocally) return true;   // runFullReindex reset health + banner state
+                // Failed: fall through to the wait state so the banner keeps the manual button.
+            }
+
+            // Wait state — MOBILE (a phone never bulk-embeds: the jetsam rule) or a
+            // desktop whose auto-rebuild failed. Mark the index version-stale, fire a
+            // one-time toast, and let the search-modal banner carry the action. A
+            // still-valid older index stays queryable meanwhile; its stale chunks are
+            // invisible-not-wrong (content-addressed ids). A mobile-only vault (no desktop
+            // ever rebuilds) stays degraded until one does — the embed-free heal above
+            // converges it the moment any desktop publishes a current sidecar.
             //
             //    Split the message by whether a heal is actually coming. A peer device's
             //    sidecar is present (this vault is multi-device) but not yet at the current

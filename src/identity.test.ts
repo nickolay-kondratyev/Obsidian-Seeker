@@ -4,7 +4,7 @@
 // expectationFor() slices the narrower cross-device sidecar expectation.
 
 import { describe, it, expect } from 'vitest';
-import { pluginIdentity as pluginIdentityFor, identityMatches, identityFromMeta, shouldStampLiveIdentity, identityHealEligibility, type IndexIdentity } from './identity';
+import { pluginIdentity as pluginIdentityFor, identityMatches, identityFromMeta, shouldStampLiveIdentity, identityHealEligibility, identityGateStep, type IndexIdentity } from './identity';
 import type { MetaConfig } from './index-store';
 import { DB_VERSION } from './index-store';
 import { LEGACY_ENGLISH_MODEL_ID } from './embedder';
@@ -289,5 +289,35 @@ describe('identityHealEligibility (in-place heal gate)', () => {
         const idx = { ...base, modelId: 'next-gen-model' } as MetaConfig;
         expect(identityHealEligibility(idx, { modelId: 'next-gen-model', dim: cur.dim })).toBe('eligible');
         expect(identityHealEligibility(idx, { modelId: cur.modelId, dim: cur.dim })).toBe('stale');
+    });
+});
+
+// The identity gate's next step after its embed-free heals ran (main.ts
+// enforceIndexIdentity). A version-stale index gives WRONG results, so a desktop
+// rebuilds it automatically; a phone never bulk-embeds (jetsam) and waits for a
+// desktop's sidecar, with the banner.
+describe('identityGateStep', () => {
+    it('desktop + genuinely stale index → auto-reindex', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale' })).toBe('auto-reindex');
+    });
+
+    it('mobile + genuinely stale index → wait', () => {
+        expect(identityGateStep({ mobile: true, peerRebuilt: false, inPlace: 'stale' })).toBe('wait');
+    });
+
+    it('a peer-sidecar rebuild healed it → peer-healed, no reindex (desktop)', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: true, inPlace: 'not-run' })).toBe('peer-healed');
+    });
+
+    it('a peer-sidecar rebuild healed it → peer-healed, no wait (mobile)', () => {
+        expect(identityGateStep({ mobile: true, peerRebuilt: true, inPlace: 'not-run' })).toBe('peer-healed');
+    });
+
+    it('an in-place stamp healed it → stamped, no reindex', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stamped' })).toBe('stamped');
+    });
+
+    it('an unstamped index mid-catch-up → drained, no reindex', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'drained' })).toBe('drained');
     });
 });
