@@ -242,7 +242,7 @@ export default class SeekerPlugin extends Plugin {
     private catchUpPending = false;              // dirty files are waiting for the drain (deferred, preempted, or auto-indexed at startup)
     private catchUpRunning = false;              // runCatchUp re-entrancy guard
     private announceCatchUpDone = false;         // the startup auto-index toasted its start; toast once when its drain completes
-    private fullReindexRunning = false;          // runFullReindex in progress, model load included (stacking guard + isIndexBusy)
+    private fullReindexRunning = false;          // runFullReindex in progress, model load included (stacking guard, isIndexBusy, runCatchUp gate)
     // Drift auto-recovery (sibling of catch-up). The orchestrator detects persistent
     // frame/BM25 row-space drift and fires onPersistentDrift; we run a bounded,
     // embed-free recovery ladder (warm → sidecar hydrate → verify). Re-escalation is
@@ -1749,6 +1749,8 @@ export default class SeekerPlugin extends Plugin {
             // Let Obsidian finish opening its workspace before a model load competes
             // with it (resolves immediately when the layout is already ready).
             await new Promise<void>(resolve => this.app.workspace.onLayoutReady(resolve));
+            // Disabled during startup: never load a model into a torn-down plugin.
+            if (this.unloading) return;
             let delta = startup;
             if (delta === null) {
                 const d = await this.orchestrator.computeDelta();
@@ -1940,6 +1942,12 @@ export default class SeekerPlugin extends Plugin {
     private runCatchUp(): void {
         if (!this.catchUpPending || this.catchUpRunning || !this.embedder.loaded || !this.orchestrator) return;
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
+        // A running full reindex subsumes the drain and kicks it once it finishes
+        // (runFullReindex's finally). WHY-NOT run alongside: a drain started by a
+        // search ending mid-rebuild would diff a half-built index, then race the
+        // rebuild's image phase with a second concurrent OCR pre-pass on the shared
+        // engine (each pre-pass tears the engine down when it ends).
+        if (this.fullReindexRunning) return;
         // Peer-ahead grind-stop: while a newer-version peer index exists, draining the
         // deferred backlog would re-embed (on the iOS main thread) chunks this build will
         // discard the moment it updates. Leave catchUpPending set so the drain resumes
@@ -2011,6 +2019,12 @@ export default class SeekerPlugin extends Plugin {
     private runDriftRecovery(): void {
         if (!this.driftRecoveryPending || this.driftRecoveryRunning || !this.orchestrator) return;
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
+        // A running full reindex subsumes the drain and kicks it once it finishes
+        // (runFullReindex's finally). WHY-NOT run alongside: a drain started by a
+        // search ending mid-rebuild would diff a half-built index, then race the
+        // rebuild's image phase with a second concurrent OCR pre-pass on the shared
+        // engine (each pre-pass tears the engine down when it ends).
+        if (this.fullReindexRunning) return;
         this.driftRecoveryRunning = true;
         this.indexHealth = 'recovering';
         const orchestrator = this.orchestrator;
@@ -2147,6 +2161,7 @@ export default class SeekerPlugin extends Plugin {
         new Notice(opts?.startNotice ?? 'Seeker: full reindex starting…', opts?.startNotice ? AUTO_INDEX_NOTICE_MS : 4000);
         this.fullReindexRunning = true;
         this.pushTaskContext('indexing');
+        let succeeded = false;
         try {
             await this.ensureModelLoaded();
             // AFTER the load: the resolved backend is only known once LocalEmbedder.load
@@ -2182,12 +2197,7 @@ export default class SeekerPlugin extends Plugin {
             // ship should toast/banner again. (Without this, identityHealNotified could
             // stay latched until the next poll's identityMatches clears it.)
             this.identityHealNotified = false;
-            // The image phase (notes first, then images — see reindexAll) ABORTS on a
-            // live query rather than pausing, so a search during OCR leaves images
-            // dirty. Hand any leftovers to the drain; a no-op (one empty diff) when
-            // the reindex finished everything.
-            this.catchUpPending = true;
-            this.runCatchUp();
+            succeeded = true;
             return true;
         } catch (e) {
             await this.logger.appendError('seeker-full-reindex', e);
@@ -2197,6 +2207,15 @@ export default class SeekerPlugin extends Plugin {
         } finally {
             this.fullReindexRunning = false;
             this.popTaskContext('indexing');
+            // AFTER clearing fullReindexRunning (runCatchUp refuses to start while it is
+            // set). The image phase (notes first, then images — see reindexAll) ABORTS
+            // on a live query rather than pausing, so a search during OCR leaves images
+            // dirty. Hand any leftovers to the drain; a no-op (one empty diff) when the
+            // reindex finished everything.
+            if (succeeded) {
+                this.catchUpPending = true;
+                this.runCatchUp();
+            }
         }
     }
 
