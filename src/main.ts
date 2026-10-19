@@ -1309,8 +1309,8 @@ export default class SeekerPlugin extends Plugin {
 
             // Wait state — MOBILE (a phone never bulk-embeds: the jetsam rule), a
             // desktop whose auto-rebuild failed (this boot or earlier this session), or
-            // one whose rebuild was refused this round (busy). Mark the index version-stale, fire a
-            // one-time toast, and let the search-modal banner carry the action. A
+            // one whose rebuild was refused this round ('busy'). Mark the index version-stale, fire a
+            // one-time toast (not when 'busy'), and let the search-modal banner carry the action. A
             // still-valid older index stays queryable meanwhile; its stale chunks are
             // invisible-not-wrong (content-addressed ids). A mobile-only vault (no desktop
             // ever rebuilds) stays degraded until one does — the embed-free heal above
@@ -1330,7 +1330,12 @@ export default class SeekerPlugin extends Plugin {
             // Drive the calm "syncing" banner off this explicit peer fact, not indexHealth:
             // local drift recovery also sets 'recovering' and must stay silent (see indexBannerSpec).
             this.peerSyncPending = peerComing;
-            if (firstReport) {
+            if (step === 'busy') {
+                // Refused, not failed: the busy writer is often the user's own manual
+                // Reindex, which fixes this — a sticky "stale" toast mid-Reindex would
+                // nag. Re-arm the one-time report so a genuine wait still toasts later.
+                if (firstReport) this.identityHealNotified = false;
+            } else if (firstReport) {
                 // Syncing: a brief, non-sticky heads-up (it self-heals, so don't nag).
                 // Stale: sticky (duration 0) — rare enough that the intrusion is worth not
                 // letting it auto-vanish unseen. Same copy as the modal banner, once per spell.

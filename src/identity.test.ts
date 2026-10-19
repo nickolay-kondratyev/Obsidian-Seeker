@@ -305,8 +305,16 @@ describe('identityGateStep', () => {
         expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: true, rebuildBusy: false })).toBe('wait');
     });
 
-    it('desktop + stale index while another writer holds the index → wait (refused, not failed)', () => {
-        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false, rebuildBusy: true })).toBe('wait');
+    it('desktop + stale index while another writer holds the index → busy (refused, not failed)', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false, rebuildBusy: true })).toBe('busy');
+    });
+
+    it('mobile + stale index while another writer holds the index → wait (mobile never rebuilds)', () => {
+        expect(identityGateStep({ mobile: true, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: false, rebuildBusy: true })).toBe('wait');
+    });
+
+    it('desktop + stale index, auto-rebuild failed AND a writer busy → wait (the failure latch wins)', () => {
+        expect(identityGateStep({ mobile: false, peerRebuilt: false, inPlace: 'stale', autoReindexFailed: true, rebuildBusy: true })).toBe('wait');
     });
 
     it('mobile + genuinely stale index → wait', () => {
