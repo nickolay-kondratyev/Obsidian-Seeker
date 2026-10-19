@@ -1297,6 +1297,9 @@ export default class SeekerPlugin extends Plugin {
             if (step === 'auto-reindex') {
                 const rebuiltLocally = await this.runFullReindex({ skipConfirm: true, startNotice: INDEX_REBUILDING_NOTICE });
                 if (rebuiltLocally) return true;   // runFullReindex reset health + banner state
+                // Torn down mid-rebuild (plugin disabled / updated): no banner, toast or
+                // latch from a dying instance; the next load re-runs the gate.
+                if (this.unloading) return true;
                 // Failed: fall through to the wait state so the banner keeps the manual
                 // button, and stop auto-retrying for this session (see the field).
                 this.identityAutoReindexFailed = true;
@@ -1782,6 +1785,7 @@ export default class SeekerPlugin extends Plugin {
                 await this.runFullReindex({ skipConfirm: true, startNotice: FIRST_BUILD_NOTICE });
             } else if (decision === 'catch-up') {
                 await this.ensureModelLoaded();
+                if (this.unloading) return;   // disabled during the (possibly minutes-long) load
                 this.warnIfIndexingOnCpu();   // AFTER the load: the resolved backend is only known then
                 new Notice(`Seeker: indexing ${delta.dirty} new or changed files in the background — search fills in as it goes.`, AUTO_INDEX_NOTICE_MS);
                 this.announceCatchUpDone = true;
@@ -2218,9 +2222,11 @@ export default class SeekerPlugin extends Plugin {
             succeeded = true;
             return true;
         } catch (e) {
-            await this.logger.appendError('seeker-full-reindex', e);
+            await this.logger.appendError('seeker-full-reindex', e).catch(() => {});
             // One end-toast whether it passed or failed (the recap). Detail → console + log.
-            new Notice('Seeker reindex: ❌ failed — see the logging report (Settings → Seeker).', 10000);
+            // Not when the plugin was disabled / updated mid-rebuild: the teardown (store
+            // closed, embedder gone) is what threw, and the next load rebuilds as needed.
+            if (!this.unloading) new Notice('Seeker reindex: ❌ failed — see the logging report (Settings → Seeker).', 10000);
             return false;
         } finally {
             this.fullReindexRunning = false;
