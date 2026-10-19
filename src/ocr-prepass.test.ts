@@ -1,7 +1,7 @@
 // The desktop OCR pre-pass (search.ts ocrPrepass): it hashes each image, skips
 // cache hits, calls the engine on misses, writes records, memoises path → sha256,
 // and OCRs referenced-then-recent first (docs/research/image-ocr.md §5, §9 Q1).
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Scenario, encodeImage } from './test-harness/scenario';
 import { sha256Hex, type OcrEngine, type OcrResult } from './ocr-cache';
 
@@ -90,6 +90,37 @@ describe('ocrPrepass', () => {
         await s.orch.ocrPrepass(s.vault.getFiles());
         const raw = await s.vault.adapter.read(`${DIR}/ocr/${await hashOf('undecodable')}.json`);
         expect(JSON.parse(raw).error).toBe('decode');
+    });
+
+    // Two pre-passes in flight at once (a catch-up drain's image burst + a full
+    // reindex's image phase, both off the write mutex) share one engine: the second
+    // must not call it until the first has torn it down.
+    it('runs a second concurrent pre-pass only after the first tore the engine down', async () => {
+        const events: string[] = [];
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>(r => { releaseFirst = r; });
+        const engine: OcrEngine = {
+            engine: 'gated', version: '1', langs: ['eng'],
+            async ocr(bytes: ArrayBuffer): Promise<OcrResult> {
+                const text = new TextDecoder().decode(bytes);
+                events.push(`ocr:${text}`);
+                if (text === 'first') await firstGate;
+                return { text, conf: 90, w: 1, hpx: 1, ms: 1, error: null, pre };
+            },
+            async teardown(): Promise<void> { events.push('teardown'); },
+        };
+        const s = await boot(engine);
+        s.vault.writeImage('first.png', encodeImage('first'), 1);
+        s.vault.writeImage('second.png', encodeImage('second'), 2);
+        const fileAt = (path: string) => s.vault.getFiles().filter(f => f.path === path);
+
+        const drainPass = s.orch.ocrPrepass(fileAt('first.png'));
+        const rebuildPass = s.orch.ocrPrepass(fileAt('second.png'));
+        await vi.waitFor(() => expect(events).toContain('ocr:first'));
+        releaseFirst();
+        await Promise.all([drainPass, rebuildPass]);
+
+        expect(events).toEqual(['ocr:first', 'teardown', 'ocr:second', 'teardown']);
     });
 
     it('is a no-op when no engine is wired (a phone never OCRs)', async () => {

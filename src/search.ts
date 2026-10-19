@@ -304,6 +304,10 @@ export class SearchOrchestrator {
     // embed loop that always follows it in the same pass.
     private ocrTransientFailures = new Set<string>();
 
+    // Tail of the pre-pass queue: resolves when the last-started ocrPrepass ends
+    // (it never rejects). See ocrPrepass for why pre-passes must not overlap.
+    private ocrPrepassTail: Promise<void> = Promise.resolve();
+
     // The last index pass's count of images whose OCR text was not yet cached on
     // this device (a desktop that hasn't OCR'd them, or a phone / sync lag) —
     // surfaced by the settings card as "waiting for OCR from desktop: N" (§4).
@@ -1905,7 +1909,27 @@ export class SearchOrchestrator {
     // recent-first within each group. `resolvedLinks` is snapshotted ONCE at pass
     // start and used ONLY to order — membership never depends on another file's
     // links. Ordering only affects this pre-pass; the embed loop keeps its own order.
+    //
+    // One at a time (ocrPrepassTail): pre-passes run OFF the write mutex, so two
+    // can be in flight at once (a catch-up drain's image burst and a full
+    // reindex's image phase, or a live flush) and they share ONE engine and one
+    // ocrTransientFailures set. Overlapped, the first to finish tears the engine
+    // down under the other, whose in-flight ocr() then fails transiently and
+    // quarantines a healthy image until the next release. Waiting costs no work:
+    // the earlier pass's records turn the later pass's queue into cache hits.
     async ocrPrepass(files: TFile[], opts: { onProgress?: (msg: string) => void } = {}): Promise<void> {
+        const prev = this.ocrPrepassTail;
+        let release!: () => void;
+        this.ocrPrepassTail = new Promise<void>(r => { release = r; });
+        try {
+            await prev;
+            await this.ocrPrepassRun(files, opts);
+        } finally {
+            release();
+        }
+    }
+
+    private async ocrPrepassRun(files: TFile[], opts: { onProgress?: (msg: string) => void }): Promise<void> {
         const engine = this.ocrEngine;
         if (engine === null || this.ocrCache === null) return;
         this.ocrHashMemo.clear();

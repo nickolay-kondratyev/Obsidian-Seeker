@@ -1984,7 +1984,13 @@ export default class SeekerPlugin extends Plugin {
                     computeDelta: () => orchestrator.computeDelta(),
                     reindexDelta: (d, del, opts) => orchestrator.reindexDelta(d, del, opts),
                     isHidden: () => activeDocument.hidden,
-                    isSearchActive: () => this.indexingBlocked,
+                    // Also yield to a full reindex that started mid-drain (a manual
+                    // Reindex during the drain's off-mutex OCR pre-pass or between
+                    // bursts): it subsumes this work, and the drain stops at its next
+                    // burst/file boundary. runFullReindex's finally re-kicks it; by then
+                    // this drain has ended, since the rebuild's image phase queues on
+                    // the write mutex behind the drain's in-flight burst.
+                    isSearchActive: () => this.indexingBlocked || this.fullReindexRunning,
                     pace: () => pacer.pace(),
                     maxFiles: mobile ? CATCHUP_MAX_FILES_PER_BURST : undefined,
                     budgetMs: mobile ? CATCHUP_BURST_BUDGET_MS : undefined,
