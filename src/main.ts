@@ -2038,11 +2038,11 @@ export default class SeekerPlugin extends Plugin {
     private runDriftRecovery(): void {
         if (!this.driftRecoveryPending || this.driftRecoveryRunning || !this.orchestrator) return;
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
-        // A running full reindex subsumes the drain and kicks it once it finishes
-        // (runFullReindex's finally). WHY-NOT run alongside: a drain started by a
-        // search ending mid-rebuild would diff a half-built index, then race the
-        // rebuild's image phase with a second concurrent OCR pre-pass on the shared
-        // engine (each pre-pass tears the engine down when it ends).
+        // A running full reindex re-couples the index from scratch (the terminal
+        // recovery) and resets health when it succeeds. WHY-NOT run alongside: the
+        // ladder's hydrate + verify would read a half-built index and could commit a
+        // false 'degraded'. Nothing re-kicks it after the rebuild; driftRecoveryPending
+        // stays set, so the next search edge runs it (a cheap verify on a fresh index).
         if (this.fullReindexRunning) return;
         this.driftRecoveryRunning = true;
         this.indexHealth = 'recovering';
