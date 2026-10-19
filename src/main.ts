@@ -1277,10 +1277,12 @@ export default class SeekerPlugin extends Plugin {
                 // current-model index mid-catch-up (the cold-build path), not an
                 // old-format one, so it must NOT raise the version-stale banner.
                 // degradedReason is left untouched on purpose: a genuine concurrent 'drift'
-                // reason (orthogonal axis) should persist. 'version' is effectively
-                // unreachable here (a genuinely old index returns 'stale', not 'drained');
-                // were a stale 'version' to somehow survive from a prior poll, the next
-                // poll re-stamps and clears it, so the worst case is bounded, not stuck.
+                // reason (orthogonal axis) should persist. A leftover 'version' CAN reach
+                // here: a failed desktop auto-rebuild that already wiped the DB leaves a
+                // partial current-model index that reads 'drained' on the next poll, while
+                // that failure's wait state set 'version'. Left on purpose: the banner's
+                // manual Reindex is the right action after a failed rebuild. Bounded: once
+                // the drain finishes, a later poll returns 'stamped' and clears it.
                 return true;
             }
 
