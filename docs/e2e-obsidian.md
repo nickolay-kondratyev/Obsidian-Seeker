@@ -26,7 +26,8 @@ here. Plan of record: ticket `nid_t5n3efu9vt5yk1drwg27q2uog_e`.
 One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 
 - **a.** `seeker:search` opens the modal with the query field focused.
-- **b.** Fresh vault, no typing: the "Your vault isn’t indexed yet" onboarding shows.
+- **b.** Fresh vault, no click: the desktop startup auto-index builds the index on
+  its own; waits until no rebuild runs and every corpus note has a record.
 - **c.** `runFullReindex({ skipConfirm: true })` completes and its last progress
   message reports every corpus note (150) indexed, with a non-zero chunk count.
 - **d.** Every entry of `e2e/datasets/cqadupstack-android/curated-queries.json`
@@ -63,7 +64,7 @@ note" signal):
   harness re-writes `obsidian.json` + the window-state file and wipes ONLY
   `userdata/IndexedDB/`: the plugin's index is keyed by the `app://obsidian.md`
   origin, not the vault, so without that wipe run N boots already indexed and
-  test b fails (observed 2026-09-03).
+  test b would not exercise the fresh-install auto-index.
 - Obsidian binaries: `${OBSIDIAN_CACHE_DIR:-~/.cache/obsidian-e2e}/obsidian-<version>/`.
 
 Delete `.tmp/e2e/userdata` to force a cold run.

@@ -241,6 +241,7 @@ export default class SeekerPlugin extends Plugin {
     private catchUpPending = false;              // dirty files are waiting for the drain (deferred, preempted, or auto-indexed at startup)
     private catchUpRunning = false;              // runCatchUp re-entrancy guard
     private announceCatchUpDone = false;         // the startup auto-index toasted its start; toast once when its drain completes
+    private fullReindexRunning = false;          // runFullReindex in progress, model load included (stacking guard + isIndexBusy)
     // Drift auto-recovery (sibling of catch-up). The orchestrator detects persistent
     // frame/BM25 row-space drift and fires onPersistentDrift; we run a bounded,
     // embed-free recovery ladder (warm → sidecar hydrate → verify). Re-escalation is
@@ -1315,12 +1316,13 @@ export default class SeekerPlugin extends Plugin {
 
     // True while the index is being built or mutated — a reindex/delta under the write
     // mutex (orchestrator.isWriting, which covers the cold first-build's reindexDelta),
-    // a catch-up drain, a live flush, or a drift-recovery pass. The reconcile poll
+    // a full reindex still loading its model, a catch-up drain, a live flush, or a
+    // drift-recovery pass. The reconcile poll
     // consults this so a long build is never reconciled / healed out from under itself
     // on a large vault (Fix C: reindex_time > poll_interval). identityHealInFlight is
     // handled separately inside enforceIndexIdentity (it reports "handled", not "busy").
     private isIndexBusy(): boolean {
-        return this.catchUpRunning || this.flushing || this.driftRecoveryRunning
+        return this.catchUpRunning || this.flushing || this.driftRecoveryRunning || this.fullReindexRunning
             || (this.orchestrator?.isWriting() ?? false);
     }
 
@@ -1746,7 +1748,7 @@ export default class SeekerPlugin extends Plugin {
             const decision = autoIndexOnLoadDecision({
                 mobile,
                 versionStale: this.degradedReason === 'version',
-                rebuildRunning: this.orchestrator.isWriting(),
+                rebuildRunning: this.fullReindexRunning || this.orchestrator.isWriting(),
                 neverIndexed: delta.neverIndexed,
                 indexEmpty: (await this.store.count()).chunks === 0,
             });
@@ -2111,7 +2113,10 @@ export default class SeekerPlugin extends Plugin {
         // at an in-flight pass. The identity heal also routes through here, so this
         // doubles as a guard against a heal stacking on a manual reindex (Fix B). The
         // catch-up cold build runs under the same mutex (isWriting covers it too).
-        if (this.orchestrator.isWriting()) {
+        // fullReindexRunning covers the model-load window BEFORE reindexAll takes the
+        // mutex (a cold first load can take minutes), when isWriting still reads idle —
+        // e.g. the startup auto-index racing a click on Reindex.
+        if (this.fullReindexRunning || this.orchestrator.isWriting()) {
             new Notice('Seeker: a reindex is already running.', 4000);
             return false;
         }
@@ -2121,7 +2126,7 @@ export default class SeekerPlugin extends Plugin {
             // Re-check: the confirm dialog awaits user input, so a reindex (e.g. the
             // identity heal, or another caller of this same method) could have started
             // in that window. Without this, both would proceed past the mutex.
-            if (this.orchestrator.isWriting()) {
+            if (this.fullReindexRunning || this.orchestrator.isWriting()) {
                 new Notice('Seeker: a reindex is already running.', 4000);
                 return false;
             }
@@ -2131,6 +2136,7 @@ export default class SeekerPlugin extends Plugin {
         // progress still streams to opts.onProgress (the settings tab's reindex
         // button renders it inline; that's where "watch it go" lives).
         new Notice(opts?.startNotice ?? 'Seeker: full reindex starting…', opts?.startNotice ? AUTO_INDEX_NOTICE_MS : 4000);
+        this.fullReindexRunning = true;
         this.pushTaskContext('indexing');
         try {
             await this.ensureModelLoaded();
@@ -2180,6 +2186,7 @@ export default class SeekerPlugin extends Plugin {
             new Notice('Seeker reindex: ❌ failed — see the logging report (Settings → Seeker).', 10000);
             return false;
         } finally {
+            this.fullReindexRunning = false;
             this.popTaskContext('indexing');
         }
     }

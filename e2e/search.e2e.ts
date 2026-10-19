@@ -24,8 +24,6 @@ test.describe.configure({ mode: "serial" });
 const SEEKER_DOM = {
 	modal: ".seeker-modal",
 	edit: ".seeker-edit",
-	noIndex: ".seeker-noindex",
-	noIndexTitle: "Your vault isn’t indexed yet", // curly apostrophe (U+2019), as rendered
 	resultRow: ".seeker-result:not(.seeker-skeleton)",
 	resultTitle: ".seeker-result-title",
 	loading: ".seeker-modal .is-loading",
@@ -36,6 +34,8 @@ const SEARCH_COMMAND_ID = `${PLUGIN_ID}:search`;
 const REINDEX_DONE_PATTERN = /^Indexed (\d+) files · (\d+) chunks$/;
 /** First run downloads the ~100 MB model before indexing. */
 const REINDEX_TEST_TIMEOUT_MS = 10 * 60_000;
+/** Poll interval while waiting for the startup auto-index to go idle. */
+const AUTO_INDEX_POLL_MS = 1_000;
 /** Search after typing awaits the (cached) model load + debounce. */
 const RESULTS_TIMEOUT_MS = 60_000;
 const TOP_TITLES_IN_MESSAGE = 5;
@@ -137,12 +137,25 @@ test("a. search command opens the modal with the query field focused", async () 
 		.toBe(true);
 });
 
-test("b. unindexed vault shows the onboarding panel without typing", async () => {
-	// No typing: a search would first await the model load (slow on a cold cache).
-	const noIndex = page.locator(SEEKER_DOM.noIndex);
-	await expect(noIndex).toBeVisible();
-	await expect(noIndex).toContainText(SEEKER_DOM.noIndexTitle);
+test("b. a fresh desktop vault indexes itself on startup (no click)", async () => {
+	test.setTimeout(REINDEX_TEST_TIMEOUT_MS);
 	await closeModal();
+	// The startup auto-index (main.ts maybeAutoIndexOnLoad) runs a full reindex on an
+	// empty index. Done = every corpus note has a record AND no rebuild is running
+	// (the file count alone could be read mid-pass's sidecar flush).
+	await expect
+		.poll(
+			() =>
+				page.evaluate(async (pluginId) => {
+					const plugin = (window as unknown as { app: any }).app.plugins.plugins[pluginId];
+					// `fullReindexRunning` / `orchestrator` are TS-private (compile-time only).
+					const idle = !plugin.fullReindexRunning && !plugin.orchestrator.isWriting();
+					const files = (await plugin.getIndexStats()).files as number;
+					return { idle, files };
+				}, PLUGIN_ID),
+			{ timeout: REINDEX_TEST_TIMEOUT_MS, intervals: [AUTO_INDEX_POLL_MS] },
+		)
+		.toEqual({ idle: true, files: CORPUS_FILE_COUNT });
 });
 
 test("c. full reindex indexes the whole corpus", async () => {
