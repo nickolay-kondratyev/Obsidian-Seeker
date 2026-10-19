@@ -2046,7 +2046,10 @@ export class SearchOrchestrator {
     // (or were never indexed); `deleted` = previously-indexed paths now gone OR no
     // longer indexable (moved into an ignored folder, or honor-ignored toggled on)
     // — a single "not in the live indexable set" test covers both.
-    async computeDelta(): Promise<{ dirty: string[]; deleted: string[] }> {
+    // `neverIndexed` = how many of `dirty` have NO stored FileRecord at all (fresh
+    // install, an interrupted first build, files added while Seeker was off) — the
+    // desktop startup auto-index keys on it (main.ts), not on mere edits.
+    async computeDelta(): Promise<{ dirty: string[]; deleted: string[]; neverIndexed: number }> {
         // Pass-scoped image hash memo (docs/research/image-ocr.md §5): clear it at
         // the top of the reconcile pass so a prior pass's hash can never serve a
         // since-edited image; the check-bytes hash below then repopulates it, and
@@ -2069,6 +2072,7 @@ export class SearchOrchestrator {
         // moved, and the hash is a sync ~5 µs cyrb53, never the embedder, so it
         // can't itself jank the UI.
         const dirty: string[] = [];
+        let neverIndexed = 0;
         for (const f of live) {
             // A persistently-unreadable file (quarantineUnreadable) is excluded
             // from dirty entirely while its backoff is live — otherwise its
@@ -2090,13 +2094,16 @@ export class SearchOrchestrator {
                     this.quarantineUnreadable(f.path); // give it this one attempt, then back off
                 }
             }
-            if (decision === 'dirty') dirty.push(f.path);
+            if (decision === 'dirty') {
+                dirty.push(f.path);
+                if (prev === undefined) neverIndexed++;
+            }
         }
         const deleted: string[] = [];
         for (const path of stored.keys()) {
             if (!livePaths.has(path)) deleted.push(path);
         }
-        return { dirty, deleted };
+        return { dirty, deleted, neverIndexed };
     }
 
     // ── Heal a version-mismatched index WITHOUT a full re-embed, when it is provably

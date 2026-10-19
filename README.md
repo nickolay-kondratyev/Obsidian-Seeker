@@ -34,7 +34,7 @@ Seeker shares its engine with the original Seek project, so its documentation st
 ## Installation
 
 1. Install the plugin in your vault.
-2. In Seeker settings, click index to let Seeker scan your vault. (typically 1–3 minutes; longer for very large vaults).
+2. On desktop, Seeker starts indexing your vault on its own right after install (typically 1–3 minutes; longer for very large vaults). Search works while it runs and fills in as notes are indexed. On a phone or tablet, indexing waits for you: click index in Seeker settings, or let a desktop's synced index fill it in.
 3. Open search with the **Search** command and start typing.
 
 ## How It Works

@@ -5,7 +5,7 @@
 // that won't commit). All model-free via injected fakes.
 
 import { describe, it, expect } from 'vitest';
-import { drainCatchUp, type CatchUpDrainDeps } from './catchup';
+import { drainCatchUp, autoIndexOnLoadDecision, type CatchUpDrainDeps } from './catchup';
 
 // Build deps over a mutable dirty-set "store". reindexDelta simulates the real
 // engine: per burst it commits up to maxFiles files of the list it was PASSED and
@@ -384,5 +384,36 @@ describe('drainCatchUp notes-before-images ordering', () => {
         const { pending } = await drainCatchUp(h.deps);
         // THEN it reports pending (a later trigger retries the note) instead of spinning
         expect(pending).toBe(true);
+    });
+});
+
+// Startup auto-index (main.ts onload): desktop builds what was never indexed
+// without waiting for a search or the settings button; a phone never bulk-embeds.
+describe('autoIndexOnLoadDecision', () => {
+    // GIVEN: a desktop, current index, not rebuilding, with never-indexed files.
+    const base = { mobile: false, versionStale: false, rebuildRunning: false, neverIndexed: 5, indexEmpty: false };
+
+    it('desktop with never-indexed files on a populated index runs the catch-up drain', () => {
+        expect(autoIndexOnLoadDecision(base)).toBe('catch-up');
+    });
+
+    it('desktop with an empty index runs a full reindex (the drain cannot cold-build an unstamped store)', () => {
+        expect(autoIndexOnLoadDecision({ ...base, indexEmpty: true })).toBe('full-reindex');
+    });
+
+    it('mobile never auto-indexes (jetsam rule)', () => {
+        expect(autoIndexOnLoadDecision({ ...base, mobile: true, indexEmpty: true })).toBe('none');
+    });
+
+    it('nothing never-indexed (edits only) stays deferred', () => {
+        expect(autoIndexOnLoadDecision({ ...base, neverIndexed: 0 })).toBe('none');
+    });
+
+    it('a version-stale index is left to the identity gate', () => {
+        expect(autoIndexOnLoadDecision({ ...base, versionStale: true })).toBe('none');
+    });
+
+    it('does not stack on a rebuild already running', () => {
+        expect(autoIndexOnLoadDecision({ ...base, rebuildRunning: true })).toBe('none');
     });
 });

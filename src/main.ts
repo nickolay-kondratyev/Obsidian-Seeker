@@ -46,7 +46,7 @@ import { collectPlatformInfo, isMobilePlatform, resolveDevice, recordResolvedBac
 import { shouldWarn, buildReindexWarningNotice, detectLinuxPackaging, readProcessEnv } from './backend-warning';
 import { CompositorPacer } from './pacer';
 import { shouldUnloadEmbedder, type UnloadGateState } from './embedder-lifecycle';
-import { drainCatchUp, CATCHUP_MAX_FILES_PER_BURST, CATCHUP_BURST_BUDGET_MS } from './catchup';
+import { drainCatchUp, autoIndexOnLoadDecision, CATCHUP_MAX_FILES_PER_BURST, CATCHUP_BURST_BUDGET_MS } from './catchup';
 import { TaskContextTracker, type TaskContext } from './task-context';
 import { isIndexableFile } from './indexable-file';
 import { OcrIframeRunner } from './ocr-iframe-runner';
@@ -95,6 +95,17 @@ const UNLOAD_CHECK_MS = 60 * 1000;
 // force-loaded for a background paste. At or below it, the single-note force path
 // is unchanged (a 1-2 file embed is too short to be worth the extra machinery).
 const BULK_DELTA_THRESHOLD = 50;
+
+// Toasts for indexing Seeker starts on its own (no click): they explain an
+// unexpected background job, so they stay up a little longer than a click's echo.
+const AUTO_INDEX_NOTICE_MS = 8000;
+const FIRST_BUILD_NOTICE = 'Seeker: building your search index in the background — notes first, then images. Search fills in as it goes.';
+
+// reconcileOnLoad's startup diff, handed to maybeAutoIndexOnLoad.
+interface StartupDeltaSummary {
+    dirty: number;          // files to (re)index: never-indexed + edited
+    neverIndexed: number;   // the subset with no FileRecord at all
+}
 
 
 // DTOs returned to the settings tab by getIndexStats() / getModelStatus(). Defined
@@ -165,7 +176,9 @@ export default class SeekerPlugin extends Plugin {
 
     // Promise that resolves once the model is loaded. Lazy-init: we don't
     // want to spend 250 MB of RAM on plugin startup if the user never opens
-    // the search modal. The first search/reindex invocation triggers it.
+    // the search modal. The first search/reindex invocation triggers it — or,
+    // on desktop, the startup auto-index when files were never indexed
+    // (maybeAutoIndexOnLoad).
     private modelLoadPromise: Promise<void> | null = null;
 
     // The desktop OCR engine (a tesseract.js srcdoc iframe). Cheap until its first
@@ -225,8 +238,9 @@ export default class SeekerPlugin extends Plugin {
     private structTimer: number | null = null;  // short debounce for deletes/moves
     private lastModelUseAt = 0;                  // epoch ms of the last ensureModelLoaded; drives the idle-unload timer (mobile)
     private flushing = false;                    // flushDirty re-entrancy guard
-    private catchUpPending = false;              // cold-mobile deferred an embed
+    private catchUpPending = false;              // dirty files are waiting for the drain (deferred, preempted, or auto-indexed at startup)
     private catchUpRunning = false;              // runCatchUp re-entrancy guard
+    private announceCatchUpDone = false;         // the startup auto-index toasted its start; toast once when its drain completes
     // Drift auto-recovery (sibling of catch-up). The orchestrator detects persistent
     // frame/BM25 row-space drift and fires onPersistentDrift; we run a bounded,
     // embed-free recovery ladder (warm → sidecar hydrate → verify). Re-escalation is
@@ -521,11 +535,14 @@ export default class SeekerPlugin extends Plugin {
             await this.maybeSteerSidecarLocation().catch(() => {});
             // Startup mtime-diff sweep — the backstop for everything changed while
             // Seek wasn't watching (external sync, edits with the plugin disabled,
-            // in-session deletes lost on a crash). On desktop it loads the model +
-            // re-embeds; on cold mobile it applies deletes/moves now and defers
-            // edits to the first search. Skipped when the identity gate took over
-            // (identityHandled), which now means one of:
+            // in-session deletes lost on a crash). It applies deletes/moves now and
+            // defers embeds; maybeAutoIndexOnLoad below then decides whether this
+            // desktop builds the never-indexed files right away. Skipped when the
+            // identity gate took over (identityHandled), which now means one of:
             //   • a peer-sidecar rebuild or in-place stamp already healed the index, or
+            //   • an unstamped-but-current index was 'drained' (an interrupted first
+            //     build) — its remaining files are never-indexed, so the auto-index
+            //     below picks them up, or
             //   • the index is version-stale and BOTH platforms are WAITING for an
             //     explicit reindex (consent-gated, 2026-06-23 — no more desktop
             //     auto-reindex). We must not re-chunk onto a stale-id index here, so
@@ -534,7 +551,12 @@ export default class SeekerPlugin extends Plugin {
             //     In-session edits still index live via the flushDirty event path, so
             //     the gap is only un-touched, externally-changed notes — an accepted
             //     freshness trade for not auto-nuking, and the banner says so.
-            if (!identityHandled) await this.reconcileOnLoad();
+            const startupDelta = identityHandled ? null : await this.reconcileOnLoad();
+            // Desktop: index what was never indexed (fresh install, an interrupted first
+            // build, files added while Seeker was off) without waiting for a search or
+            // the settings button. Never for a version-stale index — that is the
+            // identity gate's call (autoIndexOnLoadDecision checks degradedReason).
+            await this.maybeAutoIndexOnLoad(startupDelta);
             // The clean-launch BM25/frame warm that used to fire here ('startup') has
             // moved into ensureModelLoaded ('model-load') so it overlaps the model
             // load instead of taxing app-open. reconcileOnLoad still warms ('delta')
@@ -1478,8 +1500,9 @@ export default class SeekerPlugin extends Plugin {
     // It runs once a search SESSION ENDS (onSearchActivity, query settled / modal
     // closed, NOT per keystroke, so the foreground embed never competes with the
     // live query on the shared iOS process) AND is kicked immediately after a bulk
-    // flush (a no-op when nothing's left). Startup reconciliation (reconcileOnLoad)
-    // backstops anything missed while Seek wasn't running.
+    // flush or full reindex (a no-op when nothing's left). Startup reconciliation
+    // (reconcileOnLoad) backstops anything missed while Seek wasn't running, and on
+    // desktop the startup auto-index drains never-indexed files right away.
     private wireIncrementalIndexing(): void {
         this.lastActiveFile = this.app.workspace.getActiveFile();
 
@@ -1677,24 +1700,70 @@ export default class SeekerPlugin extends Plugin {
 
     // Startup mtime-diff sweep. Authoritative diff of the persisted index vs. the
     // live vault — catches external sync, edits made while disabled, and deletes
-    // missed by a crash. Deletes/moves apply immediately (model-free). Edits are
-    // DEFERRED on every platform: forcing a cold model load at startup would break
-    // the lazy-load contract (don't spend ~250 MB if the user never searches), so
-    // we set catchUpPending and let the first search's model load drive the embed
-    // via runCatchUp. The live-session flush (flushDirty) is where the desktop
-    // force applies, since the model is typically already warm by then.
-    private async reconcileOnLoad(): Promise<void> {
-        if (!this.orchestrator) return;
+    // missed by a crash. Deletes/moves apply immediately (model-free). Embeds are
+    // DEFERRED here (catchUpPending): edits to already-indexed files wait for the
+    // first search's model load (their old version stays searchable — don't spend
+    // ~250 MB on a session that may never search). Never-indexed files are the
+    // exception on desktop: the returned summary feeds maybeAutoIndexOnLoad, which
+    // loads the model and builds them now. null = the sweep failed (logged).
+    private async reconcileOnLoad(): Promise<StartupDeltaSummary | null> {
+        if (!this.orchestrator) return null;
         this.pushTaskContext('reconcile');
         try {
-            const { dirty, deleted } = await this.orchestrator.computeDelta();
-            if (dirty.length === 0 && deleted.length === 0) return;
-            await this.orchestrator.reindexDelta(dirty, deleted, { embed: false });
+            const { dirty, deleted, neverIndexed } = await this.orchestrator.computeDelta();
+            if (dirty.length > 0 || deleted.length > 0) {
+                await this.orchestrator.reindexDelta(dirty, deleted, { embed: false });
+            }
             if (dirty.length > 0) this.catchUpPending = true;
+            return { dirty: dirty.length, neverIndexed };
         } catch (e) {
             await this.logger.appendError('reconcileOnLoad', e).catch(() => {});
+            return null;
         } finally {
             this.popTaskContext('reconcile');
+        }
+    }
+
+    // Desktop startup auto-index (decision: catchup.ts autoIndexOnLoadDecision). The
+    // user should not have to open settings or search before Seeker indexes a fresh
+    // install: an empty index gets a full reindex (notes first, then images), a
+    // populated one with never-indexed files gets the model + the catch-up drain.
+    // `startup` is reconcileOnLoad's summary; null (the identity gate handled this
+    // boot, or the sweep failed) re-diffs here. Mobile is out: a phone never
+    // bulk-embeds at startup (jetsam) — the early return also skips that re-diff.
+    private async maybeAutoIndexOnLoad(startup: StartupDeltaSummary | null): Promise<void> {
+        const mobile = isMobilePlatform();
+        if (mobile || !this.orchestrator) return;
+        try {
+            // Let Obsidian finish opening its workspace before a model load competes
+            // with it (resolves immediately when the layout is already ready).
+            await new Promise<void>(resolve => this.app.workspace.onLayoutReady(resolve));
+            let delta = startup;
+            if (delta === null) {
+                const d = await this.orchestrator.computeDelta();
+                delta = { dirty: d.dirty.length, neverIndexed: d.neverIndexed };
+            }
+            const decision = autoIndexOnLoadDecision({
+                mobile,
+                versionStale: this.degradedReason === 'version',
+                rebuildRunning: this.orchestrator.isWriting(),
+                neverIndexed: delta.neverIndexed,
+                indexEmpty: (await this.store.count()).chunks === 0,
+            });
+            if (decision === 'full-reindex') {
+                await this.runFullReindex({ skipConfirm: true, startNotice: FIRST_BUILD_NOTICE });
+            } else if (decision === 'catch-up') {
+                await this.ensureModelLoaded();
+                this.warnIfIndexingOnCpu();   // AFTER the load: the resolved backend is only known then
+                new Notice(`Seeker: indexing ${delta.dirty} new or changed files in the background — search fills in as it goes.`, AUTO_INDEX_NOTICE_MS);
+                this.announceCatchUpDone = true;
+                this.catchUpPending = true;
+                this.runCatchUp();
+            }
+        } catch (e) {
+            // Model download / load failure (e.g. offline first launch): the first
+            // search retries the load and surfaces the error there.
+            await this.logger.appendError('auto-index-on-load', e).catch(() => {});
         }
     }
 
@@ -1850,11 +1919,13 @@ export default class SeekerPlugin extends Plugin {
         }
     }
 
-    // Drain cold-mobile deferred embeds once a search session ends and the model is
-    // warm. Runs the work in safety-bounded, self-chaining bursts (drainCatchUp) so
-    // the foreground iOS embed can't saturate the shared process into a jetsam kill;
-    // desktop runs one unbounded burst (no caps). Fire-and-forget; cheap no-op
-    // unless something was deferred (catchUpPending) and we're in a safe window.
+    // Drain deferred / preempted / auto-indexed embeds while the model is warm —
+    // kicked when a search session ends, after a bulk flush or full reindex, and by
+    // the desktop startup auto-index. Runs the work in safety-bounded, self-chaining
+    // bursts (drainCatchUp, notes before images) so the foreground iOS embed can't
+    // saturate the shared process into a jetsam kill; desktop runs unbounded bursts
+    // (no caps). Fire-and-forget; cheap no-op unless something is pending
+    // (catchUpPending) and we're in a safe window.
     private runCatchUp(): void {
         if (!this.catchUpPending || this.catchUpRunning || !this.embedder.loaded || !this.orchestrator) return;
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
@@ -1881,6 +1952,12 @@ export default class SeekerPlugin extends Plugin {
                     budgetMs: mobile ? CATCHUP_BURST_BUDGET_MS : undefined,
                 });
                 this.catchUpPending = pending;
+                // The startup auto-index announced its start; close the loop once its
+                // backlog is fully drained (possibly several preempted drains later).
+                if (!pending && this.announceCatchUpDone) {
+                    this.announceCatchUpDone = false;
+                    new Notice('Seeker: background indexing finished — your notes are searchable.', AUTO_INDEX_NOTICE_MS);
+                }
             } catch (e) {
                 await this.logger.appendError('runCatchUp', e).catch(() => {});
                 this.catchUpPending = true;  // unknown state — let a later trigger retry
@@ -2024,7 +2101,9 @@ export default class SeekerPlugin extends Plugin {
         return this.orchestrator.onIndexProgress(listener);
     }
 
-    async runFullReindex(opts?: { skipConfirm?: boolean; onProgress?: (msg: string) => void }): Promise<boolean> {
+    // `startNotice` overrides the start toast for automatic (no-click) rebuilds so
+    // the copy says why it started.
+    async runFullReindex(opts?: { skipConfirm?: boolean; onProgress?: (msg: string) => void; startNotice?: string }): Promise<boolean> {
         // Refuse to STACK a reindex on a running one. The write mutex would otherwise
         // queue a second reindex behind the first (it nukes + re-embeds the whole
         // vault again the moment the first releases) — pure waste, and on a large
@@ -2051,7 +2130,7 @@ export default class SeekerPlugin extends Plugin {
         // Start toast + end summary only — no live-updating sticky Notice. Live
         // progress still streams to opts.onProgress (the settings tab's reindex
         // button renders it inline; that's where "watch it go" lives).
-        new Notice('Seeker: full reindex starting…', 4000);
+        new Notice(opts?.startNotice ?? 'Seeker: full reindex starting…', opts?.startNotice ? AUTO_INDEX_NOTICE_MS : 4000);
         this.pushTaskContext('indexing');
         try {
             await this.ensureModelLoaded();
