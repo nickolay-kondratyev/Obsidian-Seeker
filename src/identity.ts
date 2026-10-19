@@ -155,7 +155,9 @@ export function identityHealEligibility(
 //   'auto-reindex' — desktop rebuilds it right away, no confirm (search is partial
 //                    while it runs; accepted, since stale results are wrong).
 //   'wait'         — a phone never bulk-embeds (the jetsam rule): banner + toast,
-//                    and it heals embed-free from the desktop's fresh sidecar.
+//                    and it heals embed-free from the desktop's fresh sidecar. Also a
+//                    desktop whose auto-rebuild already failed this session: the banner
+//                    keeps the manual Reindex button instead of a retry every poll.
 // 'not-run' = step 1b was skipped because step 1 already healed.
 export type IdentityGateStep = 'peer-healed' | 'stamped' | 'drained' | 'auto-reindex' | 'wait';
 
@@ -163,8 +165,9 @@ export function identityGateStep(i: {
     mobile: boolean;
     peerRebuilt: boolean;
     inPlace: 'stale' | 'stamped' | 'drained' | 'not-run';
+    autoReindexFailed: boolean;
 }): IdentityGateStep {
     if (i.peerRebuilt) return 'peer-healed';
     if (i.inPlace === 'stamped' || i.inPlace === 'drained') return i.inPlace;
-    return i.mobile ? 'wait' : 'auto-reindex';
+    return i.mobile || i.autoReindexFailed ? 'wait' : 'auto-reindex';
 }

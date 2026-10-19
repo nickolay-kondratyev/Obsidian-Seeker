@@ -279,6 +279,11 @@ export default class SeekerPlugin extends Plugin {
     // True while a heal (peer rebuild / desktop reindex) is running, so the 5-min poll
     // firing mid-reindex doesn't stack a second one (reindexAllInner would queue it).
     private identityHealInFlight = false;
+    // Latched when the identity gate's automatic desktop rebuild fails (e.g. offline:
+    // the model download fails). Without it every 5-min poll would retry the rebuild
+    // and re-toast "failed" all session; instead the gate falls back to the wait state
+    // (banner with the manual Reindex button). Session-scoped: the next launch retries.
+    private identityAutoReindexFailed = false;
     // The referential-integrity orphan sweep runs once per session (Phase 3), on the
     // first healthy 5-min poll — not at boot (it taxes app-open) and not repeatedly.
     // `Done` latches only on a COMPLETED pass; `Running` guards re-entrancy so an
@@ -1240,7 +1245,7 @@ export default class SeekerPlugin extends Plugin {
             //     restarting from zero. Both platforms reach it; mobile stays embed-free.
             //     Only a GENUINELY old index ('stale') falls through to step 2.
             const inPlace = peerRebuilt ? 'not-run' : await this.orchestrator.reconcileIdentityInPlace();
-            const step = identityGateStep({ mobile: isMobilePlatform(), peerRebuilt, inPlace });
+            const step = identityGateStep({ mobile: isMobilePlatform(), peerRebuilt, inPlace, autoReindexFailed: this.identityAutoReindexFailed });
 
             if (step === 'peer-healed') {
                 this.identityHealNotified = false; // healed (silent — background sync)
@@ -1285,11 +1290,13 @@ export default class SeekerPlugin extends Plugin {
             if (step === 'auto-reindex') {
                 const rebuiltLocally = await this.runFullReindex({ skipConfirm: true, startNotice: INDEX_REBUILDING_NOTICE });
                 if (rebuiltLocally) return true;   // runFullReindex reset health + banner state
-                // Failed: fall through to the wait state so the banner keeps the manual button.
+                // Failed: fall through to the wait state so the banner keeps the manual
+                // button, and stop auto-retrying for this session (see the field).
+                this.identityAutoReindexFailed = true;
             }
 
             // Wait state — MOBILE (a phone never bulk-embeds: the jetsam rule) or a
-            // desktop whose auto-rebuild failed. Mark the index version-stale, fire a
+            // desktop whose auto-rebuild failed (this boot or earlier this session). Mark the index version-stale, fire a
             // one-time toast, and let the search-modal banner carry the action. A
             // still-valid older index stays queryable meanwhile; its stale chunks are
             // invisible-not-wrong (content-addressed ids). A mobile-only vault (no desktop
@@ -2197,6 +2204,9 @@ export default class SeekerPlugin extends Plugin {
             // ship should toast/banner again. (Without this, identityHealNotified could
             // stay latched until the next poll's identityMatches clears it.)
             this.identityHealNotified = false;
+            // ...and re-arm the identity gate's automatic rebuild (it latches off after
+            // a failed attempt; this index is current now).
+            this.identityAutoReindexFailed = false;
             succeeded = true;
             return true;
         } catch (e) {
