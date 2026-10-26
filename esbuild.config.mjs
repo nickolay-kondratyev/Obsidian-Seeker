@@ -94,6 +94,8 @@ const context = await esbuild.context({
         '__PLUGIN_VERSION__': JSON.stringify(pluginVersion),
         '__SEEKER_ANALYZER_VERSION__': JSON.stringify(analyzerVersion),
         '__BINARY_WORKER_SRC__': JSON.stringify(binaryWorkerSrc),
+        // SPIKE (branch spike/cluster-graph only): src/spike-cluster-graph.ts.
+        '__SPIKE_VIEWER_HTML__': JSON.stringify(readFileSync('spikes/cluster-graph/viewer.html', 'utf8')),
     },
 });
 

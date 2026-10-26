@@ -35,6 +35,7 @@ import { SearchOrchestrator, driftRecoveryDecision, type RecencyOverride } from 
 import type { IndexProgressListener } from './index-progress';
 import { SeekerSearchModal, TITLE_NAV_COVERAGE_MIN, titleNavCoverage, type IndexBanner } from './search-modal';
 import { folderScopeQuery } from './query-parser';
+import { registerClusterSpikeCommand } from './spike-cluster-graph';
 import {
     buildNoteLink,
     insertLinkInEditor,
@@ -615,6 +616,9 @@ export default class SeekerPlugin extends Plugin {
         }
 
         // ---- Commands ----
+
+        // SPIKE (branch spike/cluster-graph only — never merge).
+        registerClusterSpikeCommand(this, () => ({ orchestrator: this.orchestrator, store: this.store }));
 
         this.addCommand({
             // Obsidian auto-namespaces command ids with the plugin id, so the
