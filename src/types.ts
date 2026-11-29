@@ -534,7 +534,9 @@ export interface SeekerSettings {
     // creates/edits outside Obsidian (git pull, sync, scripts). ON (default). Read
     // at query time from the LIVE vault stat (search.ts buildFilterContext), not the
     // index, so it needs no reindex. Known ceiling: anything that re-stamps mtimes
-    // in bulk (fresh clone, sync re-stamp) makes those notes match too.
+    // in bulk makes those files match too — fresh clone, sync re-stamp, and in-app
+    // rewrites (link updates after a rename, linter/find-replace runs); newly added
+    // indexed attachments (images) count as modified as well.
     openedAfterIncludesModified: boolean;
 
     // Whether `.base` files (Obsidian Bases — saved query/view definitions) are

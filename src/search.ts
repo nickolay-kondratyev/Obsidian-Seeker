@@ -23,7 +23,7 @@ import { MultiFieldBM25, DEFAULT_FIELD_BOOSTS, PREFIX_LAST_TOKEN, FUZZY_BY_LENGT
 import { buildSynonymMap, chunkDeclaresAlias, SYNONYM_WEIGHT, type SynonymMap } from './synonyms';
 import { TaskContextTracker } from './task-context';
 import { rank, cosineScores, DEFAULT_RANKING_CONFIG } from './ranker';
-import { browseOrder, browseByLastOpened, recencyDate } from './fusion';
+import { browseOrder, browseByLastActivity, recencyDate } from './fusion';
 import { IndexStore, nukeDatabase, classifyFileDelta, findOrphanChunkIds, isStoreClosedError, isQuotaError, stripContent, META_SCHEMA_VERSION, type MetaConfig, type FileRecord } from './index-store';
 import { INDEX_QUOTA_MSG } from './index-notice';
 import { LocalEmbedder, LEGACY_ENGLISH_MODEL_ID, PLUGIN_VERSION } from './embedder';
@@ -49,7 +49,7 @@ import { sourceRowsOf, scannedSourceRows, similarityQueries, rankSimilarNotes, t
 import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
-import { parseQuery, compileMatcher, excludedNotePaths } from './query-parser';
+import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
 
@@ -3851,16 +3851,6 @@ export class SearchOrchestrator {
         return file instanceof TFile ? file.stat.mtime : undefined;
     }
 
-    // Browse key for a filter-only `opened-after:` query: the latest of the two
-    // times the matcher accepted the note on (FilterContext lastOpenedMs/modifiedMs).
-    private static openedAfterBrowseMs(ctx: FilterContext, path: string): number | undefined {
-        const opened = ctx.lastOpenedMs?.(path);
-        const modified = ctx.modifiedMs?.(path);
-        if (opened === undefined) return modified;
-        if (modified === undefined) return opened;
-        return Math.max(opened, modified);
-    }
-
     // The stored (dequantized) vector of each result's chunk, aligned to `results`
     // order, null where the store has none (e.g. evicted between search and read).
     // Feeds the result-cluster graph (result-cluster-model.ts): each result is one
@@ -4074,7 +4064,7 @@ export class SearchOrchestrator {
             // "what did I touch lately"; every other filter-only query keeps the
             // Recency-date browse order.
             const browsed = filters?.openedAfter
-                ? browseByLastOpened(matchedChunks, path => SearchOrchestrator.openedAfterBrowseMs(filterCtx, path))
+                ? browseByLastActivity(matchedChunks, path => openedAfterActivityMs(filterCtx, path))
                 : browseOrder(matchedChunks, this.settings.recencyKey, this.settings.createdProp);
             for (const c of browsed) {
                 if (seenPaths.has(c.note_path)) continue;

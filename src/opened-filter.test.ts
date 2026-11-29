@@ -48,14 +48,15 @@ async function notePaths(query: string): Promise<string[]> {
     return results.map(r => r.note_path);
 }
 
-describe('GIVEN notes opened today, earlier today, last week, and never — history not yet loaded', () => {
+describe('GIVEN notes opened today, earlier today, last week, and never — history not yet loaded (modified-time admission off)', () => {
     beforeEach(async () => {
         // Pin the clock buildFilterContext hands the parser so `0d`/`7d` resolve
         // against NOW_MS. Date only: timers stay real for fake-indexeddb.
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(NOW_MS);
         s = new Scenario();
-        await s.boot({ recencyEpsilon: 0 });
+        // Off: these tests pin the opened-only rule, independent of fixture mtimes.
+        await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified: false });
         // Note mtimes run OPPOSITE to open order, so a Recency-date browse and a
         // last-opened browse are distinguishable.
         s.vault.write(OPENED_TODAY, `${TOKEN} alpha`, NOW_MS - 40 * ONE_DAY_MS);
