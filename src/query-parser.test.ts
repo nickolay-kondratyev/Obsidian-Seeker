@@ -1133,6 +1133,36 @@ describe('matchesFilters / opened-after: (last-opened lower bound)', () => {
     });
 });
 
+describe('matchesFilters / opened-after: with a modified-time lookup', () => {
+    const chunk = makeChunk({ note_path: 'A.md' });
+    const f = filters({ openedAfter: '2026-10-23' });
+    const boundMs = new Date(2026, 9, 23).getTime(); // local midnight of the bound
+    // ctx() plus last-opened (`opened`) and modified (`modified`) lookups.
+    const activityCtx = (opened: Record<string, number>, modified: Record<string, number>): FilterContext =>
+        ({ ...ctx(), lastOpenedMs: path => opened[path], modifiedMs: path => modified[path] });
+
+    it('passes a never-opened note modified exactly at the bound', () => {
+        expect(matchesFilters(chunk, f, activityCtx({}, { 'A.md': boundMs }))).toBe(true);
+    });
+
+    it('rejects a never-opened note modified before the bound', () => {
+        expect(matchesFilters(chunk, f, activityCtx({}, { 'A.md': boundMs - 1 }))).toBe(false);
+    });
+
+    it('passes a note opened in range even when modified long before', () => {
+        expect(matchesFilters(chunk, f, activityCtx({ 'A.md': boundMs }, { 'A.md': 0 }))).toBe(true);
+    });
+
+    it('passes a note opened before the bound but modified in range', () => {
+        expect(matchesFilters(chunk, f, activityCtx({ 'A.md': boundMs - 1 }, { 'A.md': boundMs }))).toBe(true);
+    });
+
+    it('still ANDs with the other filters (a tag miss rejects a modified note)', () => {
+        const both = filters({ openedAfter: '2026-10-23', tags: ['work'] });
+        expect(matchesFilters(chunk, both, activityCtx({}, { 'A.md': boundMs }))).toBe(false);
+    });
+});
+
 describe('opened-after command prefills', () => {
     it('"opened today" binds today (local midnight)', () => {
         expect(parseQuery(OPENED_TODAY_QUERY, ctx()).filters!.openedAfter).toBe('2026-10-30');

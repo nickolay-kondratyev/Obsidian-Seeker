@@ -455,12 +455,14 @@ export function browseOrder<T extends BrowseChunk>(chunks: T[], key: RecencyKeyC
 
 // Ordering for a filter-only query that carries `opened-after:` (search.ts
 // filter-only fast path): the user asked "what did I open lately", so the browse
-// is most-recently-OPENED first instead of browseOrder's Recency date. Same
-// contract shape as browseOrder: never-opened chunks LAST (none pass the filter
-// today, kept total so the sort never drops input), then note_path, chunk_id
-// ascending as the deterministic tie-break.
-export function browseByLastOpened<T extends BrowseChunk>(chunks: T[], lastOpenedMs: (path: string) => number | undefined): T[] {
-    const keyed = chunks.map(c => ({ c, ms: lastOpenedMs(c.note_path ?? '') }));
+// is most-recently-OPENED first instead of browseOrder's Recency date. `openedMs`
+// is the caller's per-path open time (search.ts folds in the modified time when
+// openedAfterIncludesModified is on). Same contract shape as browseOrder:
+// undefined-time chunks LAST (none pass the filter today, kept total so the sort
+// never drops input), then note_path, chunk_id ascending as the deterministic
+// tie-break.
+export function browseByLastOpened<T extends BrowseChunk>(chunks: T[], openedMs: (path: string) => number | undefined): T[] {
+    const keyed = chunks.map(c => ({ c, ms: openedMs(c.note_path ?? '') }));
     keyed.sort((a, b) => {
         if (a.ms !== b.ms) {
             if (a.ms === undefined) return 1;

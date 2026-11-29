@@ -3840,7 +3840,25 @@ export class SearchOrchestrator {
             // Read lazily per chunk, so it sees the store as of match time (after
             // search() awaits refresh()). No store ⇒ never opened ⇒ no match.
             lastOpenedMs: path => this.openHistory?.lastOpenedMs(path),
+            modifiedMs: this.settings.openedAfterIncludesModified ? path => this.liveModifiedMs(path) : undefined,
         };
+    }
+
+    // The file's CURRENT mtime from the vault, not the indexed one: an edit made
+    // outside Obsidian should count for `opened-after:` before the index catches up.
+    private liveModifiedMs(path: string): number | undefined {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return file instanceof TFile ? file.stat.mtime : undefined;
+    }
+
+    // Browse key for a filter-only `opened-after:` query: the latest of the two
+    // times the matcher accepted the note on (FilterContext lastOpenedMs/modifiedMs).
+    private static openedAfterBrowseMs(ctx: FilterContext, path: string): number | undefined {
+        const opened = ctx.lastOpenedMs?.(path);
+        const modified = ctx.modifiedMs?.(path);
+        if (opened === undefined) return modified;
+        if (modified === undefined) return opened;
+        return Math.max(opened, modified);
     }
 
     // The stored (dequantized) vector of each result's chunk, aligned to `results`
@@ -4051,11 +4069,12 @@ export class SearchOrchestrator {
             // throw most away would copy the whole matched set).
             const seenPaths = new Set<string>();
             const results: ScoredChunk[] = [];
-            // `opened-after:` browses most-recently-opened first (the question is
-            // "what did I open lately"); every other filter-only query keeps the
+            // `opened-after:` browses most-recently-opened (or, with
+            // openedAfterIncludesModified, modified) first — the question is
+            // "what did I touch lately"; every other filter-only query keeps the
             // Recency-date browse order.
             const browsed = filters?.openedAfter
-                ? browseByLastOpened(matchedChunks, path => this.openHistory?.lastOpenedMs(path))
+                ? browseByLastOpened(matchedChunks, path => SearchOrchestrator.openedAfterBrowseMs(filterCtx, path))
                 : browseOrder(matchedChunks, this.settings.recencyKey, this.settings.createdProp);
             for (const c of browsed) {
                 if (seenPaths.has(c.note_path)) continue;
