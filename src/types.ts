@@ -128,7 +128,8 @@ export interface QueryFilters {
     // `opened-after:D` — the note's LAST-OPENED time (device-side open history,
     // read via FilterContext.lastOpenedMs, never the index) is at/after D. Same
     // value grammar and lower-bound semantics as dateAfter; independent of it.
-    // A note with no recorded open never passes.
+    // A note with no recorded open never passes, unless FilterContext.modifiedMs
+    // is supplied and its modified time is at/after D.
     openedAfter: string | null;
     // `is:folder-note` — keep only folder notes: the file name (minus its last
     // extension) equals its IMMEDIATE parent folder's name, case-insensitive, and
@@ -169,8 +170,14 @@ export interface FilterContext {
     // Last-opened epoch ms of a vault path (open-history.ts LastOpenedLookup),
     // read by `opened-after:`. Device-side data, deliberately NOT in chunk
     // metadata (it changes on every open; the index is content-derived and synced).
-    // Absent/undefined ⇒ the path was never opened ⇒ `opened-after:` rejects it.
+    // Absent/undefined ⇒ the path was never opened ⇒ `opened-after:` rejects it
+    // (unless modifiedMs admits it).
     lastOpenedMs?: (path: string) => number | undefined;
+    // File modified epoch ms of a vault path, read by `opened-after:` as a second
+    // way in: a note passes when EITHER time is at/after the bound. Supplied only
+    // when SeekerSettings.openedAfterIncludesModified is on; absent ⇒ last-opened
+    // alone decides.
+    modifiedMs?: (path: string) => number | undefined;
 }
 
 export interface Chunk {
@@ -522,6 +529,16 @@ export interface SeekerSettings {
     // (archiveFolderNameKey in search.ts), so blank means "exclude nothing".
     archiveFolderName: string;
 
+    // Whether `opened-after:D` also keeps notes whose file modified time is at/after
+    // D, even if never opened in Obsidian. Covers notes another person or tool
+    // creates/edits outside Obsidian (git pull, sync, scripts). ON (default). Read
+    // at query time from the LIVE vault stat (search.ts buildFilterContext), not the
+    // index, so it needs no reindex. Known ceiling: anything that re-stamps mtimes
+    // in bulk makes those files match too — fresh clone, sync re-stamp, and in-app
+    // rewrites (link updates after a rename, linter/find-replace runs); newly added
+    // indexed attachments (images) count as modified as well.
+    openedAfterIncludesModified: boolean;
+
     // Whether `.base` files (Obsidian Bases — saved query/view definitions) are
     // indexed alongside markdown notes. ON (default) collects every `.base` file
     // and feeds it through extractBaseDocs → chunkBase → a base-level chunk plus
@@ -765,6 +782,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     honorIgnoredFolders: true, // Archive et al. are soft-deletes by default
     excludeArchiveFolders: false, // OFF: opt-in skip of notes under any archiveFolderName folder. New key, no migration: settingsFromPersisted backfills
     archiveFolderName: DEFAULT_ARCHIVE_FOLDER_NAME, // the folder name excludeArchiveFolders skips; user-editable. New key, no migration: settingsFromPersisted backfills
+    openedAfterIncludesModified: true, // ON: opened-after: also keeps notes modified in range (edits made outside Obsidian). New key, no migration: settingsFromPersisted backfills
     indexBases: true,          // ON: index .base files (Obsidian Bases) as synthetic docs; preserves the feature's unconditional pre-toggle behavior
     indexCanvases: true,       // ON: index .canvas files (Obsidian Canvas) as synthetic docs (plan decision Q5, docs/canvas-search-plan.md)
     indexImages: true,         // ON: OCR raster images into their own search documents (docs/research/image-ocr.md). New key, no migration: Object.assign backfills

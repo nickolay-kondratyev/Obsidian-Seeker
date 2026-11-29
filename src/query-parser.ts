@@ -29,8 +29,10 @@
 //   opened-after:DATE | :7d        -> openedAfter: the note's LAST-OPENED time (device
 //                                     open history via ctx.lastOpenedMs) is at/after
 //                                     the bound. Value grammar + validation exactly
-//                                     those of after: (same helpers). Never-opened
-//                                     notes never pass.
+//                                     those of after: (same helpers). A note whose
+//                                     modified time (ctx.modifiedMs, when supplied)
+//                                     is at/after the bound passes too; otherwise
+//                                     never-opened notes never pass.
 //   is:folder-note                 -> folderNote: only notes named like their
 //                                     IMMEDIATE parent folder (`Alpha/Alpha.md`), see
 //                                     isFolderNotePath. `is:` is a namespace of
@@ -566,6 +568,18 @@ function lookupProp(
     return undefined;
 }
 
+// The time `opened-after:` judges a note by: the later of its last-opened time
+// and (when the ctx supplies modifiedMs) its modified time; undefined when it has
+// neither. ONE rule shared by the matcher and the filter-only browse order
+// (search.ts), so what passes and how it sorts can't drift.
+export function openedAfterActivityMs(ctx: FilterContext | undefined, path: string): number | undefined {
+    const opened = ctx?.lastOpenedMs?.(path);
+    const modified = ctx?.modifiedMs?.(path);
+    if (opened === undefined) return modified;
+    if (modified === undefined) return opened;
+    return Math.max(opened, modified);
+}
+
 /**
  * Compile a QueryFilters into a fast per-chunk predicate. Globs, lowercased
  * filter tags, numeric clauses, and parsed date bounds are computed ONCE here;
@@ -602,7 +616,6 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
     const dateField = ctx?.dateField ?? DEFAULT_DATE_FIELD;
     // Same lower-bound semantics as afterMs, against the note's last-opened time.
     const openedAfterMs = f.openedAfter ? parseDateMs(f.openedAfter) : null;
-    const lastOpenedMs = ctx?.lastOpenedMs;
 
     const tagMatches = (chunkTags: string[], ft: string): boolean =>
         chunkTags.some(ct => ct === ft || ct.startsWith(ft + '/'));
@@ -666,10 +679,10 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
             if (beforeBoundMs !== null && dt >= beforeBoundMs) return false;
         }
 
-        // Last-opened filtering. Never opened (or no lookup at all) → reject.
+        // Last-opened filtering (see openedAfterActivityMs). No activity → reject.
         if (openedAfterMs !== null) {
-            const opened = lastOpenedMs?.(notePath);
-            if (opened === undefined || opened < openedAfterMs) return false;
+            const activity = openedAfterActivityMs(ctx, notePath);
+            if (activity === undefined || activity < openedAfterMs) return false;
         }
 
         return true;

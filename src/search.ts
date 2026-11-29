@@ -23,7 +23,7 @@ import { MultiFieldBM25, DEFAULT_FIELD_BOOSTS, PREFIX_LAST_TOKEN, FUZZY_BY_LENGT
 import { buildSynonymMap, chunkDeclaresAlias, SYNONYM_WEIGHT, type SynonymMap } from './synonyms';
 import { TaskContextTracker } from './task-context';
 import { rank, cosineScores, DEFAULT_RANKING_CONFIG } from './ranker';
-import { browseOrder, browseByLastOpened, recencyDate } from './fusion';
+import { browseOrder, browseByLastActivity, recencyDate } from './fusion';
 import { IndexStore, nukeDatabase, classifyFileDelta, findOrphanChunkIds, isStoreClosedError, isQuotaError, stripContent, META_SCHEMA_VERSION, type MetaConfig, type FileRecord } from './index-store';
 import { INDEX_QUOTA_MSG } from './index-notice';
 import { LocalEmbedder, LEGACY_ENGLISH_MODEL_ID, PLUGIN_VERSION } from './embedder';
@@ -49,7 +49,7 @@ import { sourceRowsOf, scannedSourceRows, similarityQueries, rankSimilarNotes, t
 import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
-import { parseQuery, compileMatcher, excludedNotePaths } from './query-parser';
+import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
 
@@ -3840,7 +3840,15 @@ export class SearchOrchestrator {
             // Read lazily per chunk, so it sees the store as of match time (after
             // search() awaits refresh()). No store ⇒ never opened ⇒ no match.
             lastOpenedMs: path => this.openHistory?.lastOpenedMs(path),
+            modifiedMs: this.settings.openedAfterIncludesModified ? path => this.liveModifiedMs(path) : undefined,
         };
+    }
+
+    // The file's CURRENT mtime from the vault, not the indexed one: an edit made
+    // outside Obsidian should count for `opened-after:` before the index catches up.
+    private liveModifiedMs(path: string): number | undefined {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return file instanceof TFile ? file.stat.mtime : undefined;
     }
 
     // The stored (dequantized) vector of each result's chunk, aligned to `results`
@@ -4051,11 +4059,12 @@ export class SearchOrchestrator {
             // throw most away would copy the whole matched set).
             const seenPaths = new Set<string>();
             const results: ScoredChunk[] = [];
-            // `opened-after:` browses most-recently-opened first (the question is
-            // "what did I open lately"); every other filter-only query keeps the
+            // `opened-after:` browses most-recently-opened (or, with
+            // openedAfterIncludesModified, modified) first — the question is
+            // "what did I touch lately"; every other filter-only query keeps the
             // Recency-date browse order.
             const browsed = filters?.openedAfter
-                ? browseByLastOpened(matchedChunks, path => this.openHistory?.lastOpenedMs(path))
+                ? browseByLastActivity(matchedChunks, path => openedAfterActivityMs(filterCtx, path))
                 : browseOrder(matchedChunks, this.settings.recencyKey, this.settings.createdProp);
             for (const c of browsed) {
                 if (seenPaths.has(c.note_path)) continue;

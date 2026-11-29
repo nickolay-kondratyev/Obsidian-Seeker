@@ -48,14 +48,15 @@ async function notePaths(query: string): Promise<string[]> {
     return results.map(r => r.note_path);
 }
 
-describe('GIVEN notes opened today, earlier today, last week, and never — history not yet loaded', () => {
+describe('GIVEN notes opened today, earlier today, last week, and never — history not yet loaded (modified-time admission off)', () => {
     beforeEach(async () => {
         // Pin the clock buildFilterContext hands the parser so `0d`/`7d` resolve
         // against NOW_MS. Date only: timers stay real for fake-indexeddb.
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(NOW_MS);
         s = new Scenario();
-        await s.boot({ recencyEpsilon: 0 });
+        // Off: these tests pin the opened-only rule, independent of fixture mtimes.
+        await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified: false });
         // Note mtimes run OPPOSITE to open order, so a Recency-date browse and a
         // last-opened browse are distinguishable.
         s.vault.write(OPENED_TODAY, `${TOKEN} alpha`, NOW_MS - 40 * ONE_DAY_MS);
@@ -105,12 +106,13 @@ describe('GIVEN notes opened today, earlier today, last week, and never — hist
     });
 });
 
-describe('GIVEN no open-history store is wired', () => {
+describe('GIVEN no open-history store is wired (modified-time admission off)', () => {
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         vi.setSystemTime(NOW_MS);
         s = new Scenario();
-        await s.boot({ recencyEpsilon: 0 });
+        // Off: the note is modified today, which would otherwise admit it.
+        await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified: false });
         s.vault.write(OPENED_TODAY, `${TOKEN} alpha`, NOW_MS);
         await s.coldStart();
     });
@@ -118,5 +120,58 @@ describe('GIVEN no open-history store is wired', () => {
 
     it('WHEN searching opened-after:0d THEN nothing matches', async () => {
         expect(await notePaths('opened-after:0d')).toEqual([]);
+    });
+});
+
+// openedAfterIncludesModified: a note edited outside Obsidian (never opened here)
+// counts for opened-after: by its LIVE vault mtime.
+const MODIFIED_TODAY_NEVER_OPENED = 'ModifiedTodayNeverOpened.md';
+const OPENED_YESTERDAY = 'OpenedYesterday.md';
+
+async function bootWithModifiedNote(openedAfterIncludesModified: boolean): Promise<void> {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW_MS);
+    s = new Scenario();
+    await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified });
+    s.vault.write(MODIFIED_TODAY_NEVER_OPENED, `${TOKEN} alpha`, NOW_MS - 2 * 3_600_000);
+    s.vault.write(OPENED_YESTERDAY, `${TOKEN} beta`, NOW_MS - 40 * ONE_DAY_MS);
+    s.vault.write(NEVER_OPENED, `${TOKEN} gamma`, NOW_MS - 40 * ONE_DAY_MS);
+    await s.coldStart();
+    history = new FakeOpenHistory(new Map([[OPENED_YESTERDAY, NOW_MS - ONE_DAY_MS]]));
+    s.orch.setOpenHistory(history);
+}
+
+describe('GIVEN openedAfterIncludesModified is ON and a note modified today was never opened', () => {
+    beforeEach(async () => { await bootWithModifiedNote(true); });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN searching opened-after:0d THEN the modified note is listed', async () => {
+        expect(await notePaths('opened-after:0d')).toEqual([MODIFIED_TODAY_NEVER_OPENED]);
+    });
+
+    it('WHEN filter-only opened-after:7d THEN results are latest of opened/modified first', async () => {
+        expect(await notePaths('opened-after:7d')).toEqual([MODIFIED_TODAY_NEVER_OPENED, OPENED_YESTERDAY]);
+    });
+
+    it('WHEN the note is modified outside Obsidian after indexing THEN the live mtime counts', async () => {
+        // No reindex: the vault mtime moves, the indexed one does not.
+        s.vault.touch(NEVER_OPENED, NOW_MS - 1_000);
+        expect(await notePaths('opened-after:0d')).toContain(NEVER_OPENED);
+    });
+});
+
+describe('GIVEN openedAfterIncludesModified is OFF and a note modified today was never opened', () => {
+    beforeEach(async () => { await bootWithModifiedNote(false); });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN searching opened-after:0d THEN the modified note is not listed', async () => {
+        expect(await notePaths('opened-after:0d')).toEqual([]);
+    });
+});
+
+describe('GIVEN default settings', () => {
+    it('THEN openedAfterIncludesModified is ON', async () => {
+        const { DEFAULT_SETTINGS } = await import('./types');
+        expect(DEFAULT_SETTINGS.openedAfterIncludesModified).toBe(true);
     });
 });

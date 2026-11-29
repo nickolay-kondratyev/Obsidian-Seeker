@@ -828,6 +828,11 @@ export class SeekerSettingTab extends PluginSettingTab {
             });
         });
 
+        new Setting(adv)
+            .setName('Opened-after includes modified notes')
+            .setDesc('The opened-after: filter (and the "opened today" / "opened in last 7 days" commands) also lists notes modified in that time, even if you never opened them. Useful when someone else or another tool edits your vault outside Obsidian.')
+            .addToggle(t => t.setValue(this.s.openedAfterIncludesModified).onChange(async v => { this.s.openedAfterIncludesModified = v; await this.save(); }));
+
         // Title bonus (3-stage)
         const title = new Setting(adv)
             .setName('Title bonus')
