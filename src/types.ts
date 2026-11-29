@@ -524,6 +524,11 @@ export interface SeekerSettings {
     // autosuggest all agree; flipping it drops/re-adds notes on the next sweep.
     excludeArchiveFolders: boolean;
 
+    // The folder name excludeArchiveFolders skips (default DEFAULT_ARCHIVE_FOLDER_NAME).
+    // One name, matched against whole path segments; normalized at match time
+    // (archiveFolderNameKey in search.ts), so blank means "exclude nothing".
+    archiveFolderName: string;
+
     // Whether `opened-after:D` also keeps notes whose file modified time is at/after
     // D, even if never opened in Obsidian. Covers notes another person or tool
     // creates/edits outside Obsidian (git pull, sync, scripts). ON (default). Read
@@ -531,11 +536,6 @@ export interface SeekerSettings {
     // index, so it needs no reindex. Known ceiling: anything that re-stamps mtimes
     // in bulk (fresh clone, sync re-stamp) makes those notes match too.
     openedAfterIncludesModified: boolean;
-
-    // The folder name excludeArchiveFolders skips (default DEFAULT_ARCHIVE_FOLDER_NAME).
-    // One name, matched against whole path segments; normalized at match time
-    // (archiveFolderNameKey in search.ts), so blank means "exclude nothing".
-    archiveFolderName: string;
 
     // Whether `.base` files (Obsidian Bases — saved query/view definitions) are
     // indexed alongside markdown notes. ON (default) collects every `.base` file
@@ -779,8 +779,8 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     bm25Coverage: true,        // soft-AND: scale BM25 by matched-query-term fraction (multi-term only); see field comment
     honorIgnoredFolders: true, // Archive et al. are soft-deletes by default
     excludeArchiveFolders: false, // OFF: opt-in skip of notes under any archiveFolderName folder. New key, no migration: settingsFromPersisted backfills
-    openedAfterIncludesModified: true, // ON: opened-after: also keeps notes modified in range (edits made outside Obsidian). New key, no migration: settingsFromPersisted backfills
     archiveFolderName: DEFAULT_ARCHIVE_FOLDER_NAME, // the folder name excludeArchiveFolders skips; user-editable. New key, no migration: settingsFromPersisted backfills
+    openedAfterIncludesModified: true, // ON: opened-after: also keeps notes modified in range (edits made outside Obsidian). New key, no migration: settingsFromPersisted backfills
     indexBases: true,          // ON: index .base files (Obsidian Bases) as synthetic docs; preserves the feature's unconditional pre-toggle behavior
     indexCanvases: true,       // ON: index .canvas files (Obsidian Canvas) as synthetic docs (plan decision Q5, docs/canvas-search-plan.md)
     indexImages: true,         // ON: OCR raster images into their own search documents (docs/research/image-ocr.md). New key, no migration: Object.assign backfills
