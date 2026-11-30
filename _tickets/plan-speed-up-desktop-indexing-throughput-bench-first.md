@@ -20,7 +20,7 @@ Grill me until nothing is silently assumed. Treat the work as a **design tree**:
 
 Work in **rounds**. The **frontier** is every decision whose prerequisites are already settled: the questions you can ask now without guessing at answers you haven't heard. Ask the whole frontier in one round. A question that depends on another question still open this round belongs in a later round.
 
-Finding facts is your job, never mine. If a question needs a fact from the code base or environment, dispatch the cheaper `Explore-cheap` sub-agent. Don't block the round on it: only questions downstream of that exploration wait. Decisions are mine: put each one to me and wait.
+Finding facts is your job, never mine. If a question needs a fact from the code base or environment, dispatch the cheaper `Explore-budget` sub-agent. Don't block the round on it: only questions downstream of that exploration wait. Decisions are mine: put each one to me and wait.
 
 ## Asking
 Do NOT use AskUserQuestion. Each round, overwrite `.out/current_decision.md` (git-ignored) with:
