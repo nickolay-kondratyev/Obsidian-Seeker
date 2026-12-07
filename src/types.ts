@@ -137,6 +137,10 @@ export interface QueryFilters {
     // (query-parser.ts isFolderNotePath), so no index change. A boolean so the
     // redacted `filters` log stays legible (redact.ts passes booleans through).
     folderNote: boolean;
+    // `.md` / `.canvas` typed as a standalone word — keep only files with one of
+    // these extensions (lowercase, no dot; several tokens = OR). Judged from
+    // note_path at query time, so no index change. Null = any file type.
+    fileTypes: string[] | null;
     // Keys where a comparison operator was used on a property that is NOT declared
     // Number (e.g. `[pageType<notes]`). Such a clause CANNOT be honored numerically,
     // so the whole query is unsatisfiable → the matcher returns 0 results rather

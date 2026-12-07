@@ -38,6 +38,10 @@
 //                                     isFolderNotePath. `is:` is a namespace of
 //                                     keyword values (IS_VALUES); an unknown value
 //                                     (`is:banana`) stays plain text.
+//   .md / .canvas                  -> fileTypes: only files with that extension.
+//                                     A standalone word anywhere in the query
+//                                     (`readme.md` stays text); several = OR. An
+//                                     unknown extension (`.png`) stays plain text.
 //   -term                          -> exclude (note-level negation, Obsidian `-`)
 // Matched tokens are STRIPPED from the text and NOT re-injected: the residual
 // is pure semantic content for the embedder, and tag hierarchy is enforced by
@@ -128,6 +132,7 @@ const INLINE_FILTER_RE = new RegExp(
     `|after:(?<dafter>"[^"]+"|\\S+)` +
     `|before:(?<dbefore>"[^"]+"|\\S+)` +
     `|is:(?<isval>\\S+)` +
+    `|\\.(?<ftype>[\\p{L}\\p{N}]+)(?=\\s|$)` +
     `|#(?<thash>${TAG_RUN}))`,
     'gu',
 );
@@ -153,6 +158,17 @@ export function parseNum(raw: string | null | undefined): number | null {
 // and gates on this same list.
 export const IS_FOLDER_NOTE = 'folder-note';
 export const IS_VALUES: readonly string[] = [IS_FOLDER_NOTE];
+
+// File types a standalone `.ext` query word filters to (lowercase, no dot).
+// Any other `.ext` word stays plain text.
+export const FILE_TYPE_FILTER_EXTENSIONS: readonly string[] = ['md', 'canvas'];
+
+/** Lowercase extension after the last dot of the FILE name; '' when it has none. */
+function fileExtension(notePath: string): string {
+    const fileName = notePath.slice(notePath.lastIndexOf('/') + 1);
+    const dot = fileName.lastIndexOf('.');
+    return dot < 0 ? '' : fileName.slice(dot + 1).toLowerCase();
+}
 
 // Extensions a folder note may have — notes only, so an image named like its
 // folder (`Alpha/Alpha.png`, an OCR'd screenshot) never counts.
@@ -333,6 +349,7 @@ interface ParsedGroups {
     dbefore?: string; // before:DATE
     oafter?: string;  // opened-after:DATE
     isval?: string;   // is:VALUE
+    ftype?: string;   // .md / .canvas (standalone word)
     thash?: string;
 }
 
@@ -354,6 +371,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     let dateBefore: string | null = null;
     let openedAfter: string | null = null;
     let folderNote = false;
+    const fileTypes = new Set<string>();
 
     // Type gate from the call site. No ctx ⇒ permissive (ad-hoc callers and the
     // vitest matcher tests): any key may compare. A provided ctx enforces the
@@ -396,7 +414,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const stripped = afterNegation.replace(INLINE_FILTER_RE, (...args: unknown[]): string => {
         // With named groups, the final replace() argument is the groups object.
         const groups = args[args.length - 1] as ParsedGroups;
-        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, thash } = groups;
+        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, ftype, thash } = groups;
 
         // Comparison `[key>n]` — operator present, colon optional. Routes by the
         // key's DECLARED type (key case preserved for property lookup):
@@ -461,6 +479,14 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
             folderNote = true;
             return ' ';
         }
+        // A standalone `.ext` word binds only a known file type; any other
+        // extension stays text, the same fallthrough as an unknown is: value.
+        if (ftype !== undefined) {
+            const ext = ftype.toLowerCase();
+            if (!FILE_TYPE_FILTER_EXTENSIONS.includes(ext)) return args[0] as string;
+            fileTypes.add(ext);
+            return ' ';
+        }
         if (thash !== undefined) { tags.push(thash); return ' '; }
         return args[0] as string; // unreachable: some alternative always matched
     });
@@ -474,7 +500,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         exclude.length === 0 &&
         numeric.length === 0 && numericMismatch.length === 0 &&
         dateAfter === null && dateBefore === null && openedAfter === null &&
-        !folderNote;
+        !folderNote && fileTypes.size === 0;
 
     if (nothingExtracted) {
         // No filters. Preserve the raw text byte-for-byte (no-parser-identical)
@@ -493,6 +519,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         dateBefore,
         openedAfter,
         folderNote,
+        fileTypes: fileTypes.size ? [...fileTypes] : null,
         numericTypeMismatch: numericMismatch.length ? numericMismatch : null,
         exclude: exclude.length ? exclude : null,
     };
@@ -625,6 +652,7 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
         const notePath = chunk.note_path ?? '';
 
         if (f.folderNote && !isFolderNotePath(notePath)) return false;
+        if (f.fileTypes && !f.fileTypes.includes(fileExtension(notePath))) return false;
 
         // Path inclusion (glob).
         if (pathRes.length > 0 && !pathRes.some(re => re.test(notePath))) return false;

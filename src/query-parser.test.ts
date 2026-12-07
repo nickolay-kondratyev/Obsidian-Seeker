@@ -62,6 +62,7 @@ function filters(over: Partial<QueryFilters>): QueryFilters {
         dateBefore: null,
         openedAfter: null,
         folderNote: false,
+        fileTypes: null,
         numericTypeMismatch: null,
         exclude: null,
         ...over,
@@ -1276,5 +1277,88 @@ describe('matchesFilters / is:folder-note (name equals the immediate parent fold
         const notFolderNote = makeChunk({ note_path: 'Projects/Alpha/Plan.md', metadata: { tags: ['active'] } });
         const outside = makeChunk({ note_path: 'Areas/Gamma/Gamma.md', metadata: { tags: ['active'] } });
         expect([keep, untagged, notFolderNote, outside].map(c => matchesFilters(c, parsed))).toEqual([true, false, false, false]);
+    });
+});
+
+describe('parseQuery / .md and .canvas file-type tokens', () => {
+    it('.canvas is stripped from the semantic text', () => {
+        expect(parseQuery('roadmap .canvas', ctx()).cleanedQuery).toBe('roadmap');
+    });
+
+    it('.canvas binds the canvas file type', () => {
+        expect(parseQuery('roadmap .canvas', ctx()).filters!.fileTypes).toEqual(['canvas']);
+    });
+
+    it('.md binds the markdown file type anywhere in the query', () => {
+        expect(parseQuery('.md roadmap', ctx()).filters!.fileTypes).toEqual(['md']);
+    });
+
+    it('.md in the middle of the query binds too', () => {
+        expect(parseQuery('road .md map', ctx()).cleanedQuery).toBe('road map');
+    });
+
+    it('binds case-insensitively', () => {
+        expect(parseQuery('.CANVAS', ctx()).filters!.fileTypes).toEqual(['canvas']);
+    });
+
+    it('both tokens together allow either type', () => {
+        expect(parseQuery('.md .canvas', ctx()).filters!.fileTypes).toEqual(['md', 'canvas']);
+    });
+
+    it('a repeated token binds once', () => {
+        expect(parseQuery('.md x .md', ctx()).filters!.fileTypes).toEqual(['md']);
+    });
+
+    it('a file name ending in .md stays plain text', () => {
+        expect(parseQuery('readme.md', ctx()).filters).toBeNull();
+    });
+
+    it('an unknown extension stays plain text', () => {
+        expect(parseQuery('roadmap .png', ctx()).filters).toBeNull();
+    });
+
+    it('a dotted word starting with md (.mdx) stays plain text', () => {
+        expect(parseQuery('.mdx', ctx()).filters).toBeNull();
+    });
+
+    it('a query without a file-type token leaves the filter off', () => {
+        expect(parseQuery('#work', ctx()).filters!.fileTypes).toBeNull();
+    });
+});
+
+describe('matchesFilters / file-type filter', () => {
+    const at = (types: string[], note_path: string): boolean =>
+        matchesFilters(makeChunk({ note_path }), filters({ fileTypes: types }));
+
+    it('canvas keeps a .canvas note', () => {
+        expect(at(['canvas'], 'Maps/Plan.canvas')).toBe(true);
+    });
+
+    it('canvas drops a markdown note', () => {
+        expect(at(['canvas'], 'Notes/Plan.md')).toBe(false);
+    });
+
+    it('md keeps a markdown note', () => {
+        expect(at(['md'], 'Notes/Plan.md')).toBe(true);
+    });
+
+    it('md drops a .base file', () => {
+        expect(at(['md'], 'Views/Plan.base')).toBe(false);
+    });
+
+    it('md drops an image', () => {
+        expect(at(['md'], 'Assets/shot.png')).toBe(false);
+    });
+
+    it('md drops a note whose folder name contains .md', () => {
+        expect(at(['md'], 'x.md/Plan.canvas')).toBe(false);
+    });
+
+    it('matches the extension case-insensitively', () => {
+        expect(at(['md'], 'Notes/Plan.MD')).toBe(true);
+    });
+
+    it('md and canvas together keep both', () => {
+        expect([at(['md', 'canvas'], 'a.md'), at(['md', 'canvas'], 'b.canvas')]).toEqual([true, true]);
     });
 });
