@@ -27,7 +27,7 @@
 import { Platform, setIcon, setTooltip } from 'obsidian';
 import type { SuggestEngine } from './suggest';
 import { parseDateMs } from './fusion';
-import { IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, resolveRelativeDate, type RelativeDateSpan } from './query-parser';
+import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, resolveRelativeDate, type RelativeDateSpan } from './query-parser';
 
 export type PillOp = 'tag' | 'path' | 'after' | 'before' | 'opened-after' | 'is' | 'prop';
 
@@ -438,6 +438,9 @@ export interface Derived {
 // The ghost completion + dropdown the editable's current text summons. Pure over
 // its inputs, so the field re-derives it on every keystroke (refresh) and tests
 // can drive it without a DOM.
+// A trailing standalone `.ext` word being typed (`.ca`): the letters after the dot.
+const FILE_TYPE_WORD_RE = /^\.(\p{L}+)$/u;
+
 export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
     const last = (text.match(/(\S*)$/)?.[1]) ?? '';
 
@@ -510,6 +513,18 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
             ghost: list[0]?.ghost ?? '',
             sugg: { open: items.length > 0, kind: 'value', items, active: 0 },
         };
+    }
+
+    // File-type word stage: `.ca` ghosts to `.canvas` (Tab accepts). Ghost only,
+    // no menu: the word stays free text that parseQuery binds, and a menu would
+    // let Enter rewrite the query mid-typing. Needs a letter after the dot so a
+    // lone `.` never ghosts. Extensions come from the parser, so only a word
+    // that binds is offered.
+    const fileTypeWord = last.match(FILE_TYPE_WORD_RE);
+    if (fileTypeWord) {
+        const typedExt = fileTypeWord[1].toLowerCase();
+        const ext = FILE_TYPE_FILTER_EXTENSIONS.find(e => e.length > typedExt.length && e.startsWith(typedExt));
+        return { ghost: ext ? ext.slice(typedExt.length) : '', sugg: { ...CLOSED_SUGG } };
     }
 
     // Operator-keyword stage: a trailing word that prefixes an operator.

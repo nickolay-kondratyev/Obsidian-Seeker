@@ -313,3 +313,39 @@ describe('filter menu — open/close toggling', () => {
         expect(menuOwnsKeys(opHint, false)).toBe(false);
     });
 });
+
+describe('file-type word completion (.md / .canvas)', () => {
+    const ctx = (): DeriveContext => ({ suggester: filterMenuSuggester(), dateFieldLabel: 'created', nowMs: NOW_MS });
+
+    it('GIVEN ".ca" typed THEN the ghost completes it to .canvas', () => {
+        expect(deriveSuggestions('.ca', ctx()).ghost).toBe('nvas');
+    });
+
+    it('GIVEN ".m" after other words THEN the ghost completes it to .md', () => {
+        expect(deriveSuggestions('meeting notes .m', ctx()).ghost).toBe('d');
+    });
+
+    it('GIVEN ".CA" typed THEN the ghost still completes (the filter binds case-insensitively)', () => {
+        expect(deriveSuggestions('.CA', ctx()).ghost).toBe('nvas');
+    });
+
+    it('GIVEN ".ca" typed THEN no menu opens (Enter keeps its normal meaning)', () => {
+        expect(deriveSuggestions('.ca', ctx()).sugg.open).toBe(false);
+    });
+
+    it('GIVEN a bare "." THEN there is no ghost', () => {
+        expect(deriveSuggestions('notes .', ctx()).ghost).toBe('');
+    });
+
+    it('GIVEN the full ".canvas" typed THEN there is no ghost', () => {
+        expect(deriveSuggestions('.canvas', ctx()).ghost).toBe('');
+    });
+
+    it('GIVEN "readme.ca" (dot inside a word) THEN there is no ghost', () => {
+        expect(deriveSuggestions('readme.ca', ctx()).ghost).toBe('');
+    });
+
+    it('GIVEN ".png" (unknown type) THEN there is no ghost', () => {
+        expect(deriveSuggestions('.pn', ctx()).ghost).toBe('');
+    });
+});
