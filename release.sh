@@ -25,6 +25,11 @@
 #      commits all three, and tags the commit with the BARE version — no leading
 #      "v", which Obsidian's installer and BRAT require to match manifest
 #      "version" exactly.
+#      SKIPPED when HEAD already carries the current version's tag, that tag
+#      is not on origin yet (the normal state after ./rev-tag.sh), and no
+#      patch|minor|major was passed: the release then publishes THAT version
+#      as-is. Otherwise it bumps; older local-only tags stay local and are
+#      never published.
 #   4. Push — push the branch and tag to origin in ONE atomic push. Pushing the
 #      tag fires .github/workflows/release.yml, which rebuilds the assets and
 #      publishes the GitHub Release. This is the default because a tag left
@@ -34,8 +39,9 @@
 #
 # GOTCHA — the tag is what publishes, and a plain `git push` does NOT push
 # tags. Pushing only the version commit leaves GitHub with "No releases
-# published". Preflight refuses to cut a new version while the current
-# version's tag is still unpushed, so that mistake surfaces instead of piling up.
+# published". So never push version commits or tags by hand (no `git push
+# --tags`: it would publish stale local-only versions): run ./release.sh, which
+# pushes branch + ONE tag together.
 #
 # Usage:
 #   ./release.sh [patch|minor|major] [--no-push]
@@ -43,7 +49,10 @@
 #
 # --tag-only: preflight + bump/commit/tag (steps 1 and 3) only. Skips the
 # basics/E2E gates and never pushes — for revving the version without cutting a
-# release. Pushing that tag later DOES publish a release (see GOTCHA).
+# release. A local-only current tag is the normal state between releases, not
+# an error. Refuses when HEAD already carries the current version's tag (no
+# commits to version). The next full ./release.sh publishes the tag only if
+# HEAD is still on it (see step 3).
 #
 # Escape hatch: set RELEASE_ALLOW_BRANCH=1 to release from a branch other than
 # main (rarely correct — normally a release commit belongs on main).
@@ -53,13 +62,20 @@ set -euo pipefail
 readonly MAIN_BRANCH="main"
 
 part="patch"
+part_given=0 # 1 = patch|minor|major passed explicitly: always bump
 push=1
 tag_only=0
+# Set by preflight (full release only): 1 = HEAD already carries the current
+# version's tag, which is not on origin yet, so publish it instead of bumping.
+publish_current_tag=0
 
 parse_args() {
   for arg in "$@"; do
     case "${arg}" in
-      patch | minor | major) part="${arg}" ;;
+      patch | minor | major)
+        part="${arg}"
+        part_given=1
+        ;;
       --no-push) push=0 ;;
       --tag-only)
         tag_only=1
@@ -88,8 +104,8 @@ die() {
 # Releases are cut from the dev container, never from the host. Same marker
 # files the shell helper `is_in_container` checks; inlined because release.sh must not
 # depend on a profile-only function. RELEASE_CONTAINER_MARKERS exists ONLY so
-# scripts/release-preflight.test.mjs — which itself runs in the container —
-# can point the check at a file that does not exist.
+# a test driving release.sh from inside the container can point the check at
+# a file that does not exist.
 is_in_container() {
   local marker
   for marker in ${RELEASE_CONTAINER_MARKERS:-/.dockerenv /run/.containerenv}; do
@@ -130,25 +146,60 @@ preflight() {
     die "local ${branch} is ${behind} commit(s) behind origin. Pull first."
   fi
 
-  refuse_unpushed_current_tag
+  if [[ "${tag_only}" == "1" ]]; then
+    refuse_rev_without_commits
+  else
+    decide_publish_current_tag
+  fi
 }
 
-# The tag of the version currently in package.json is the previous release's
-# tag. If it exists locally but not on origin, that release was never published
-# (see GOTCHA above) — refuse, and say exactly how to publish it.
-refuse_unpushed_current_tag() {
+# Prints the current version (= its tag name) if that tag points at HEAD, else
+# nothing.
+current_tag_at_head() {
+  local tag tag_commit
+  tag="$(current_version)"
+  tag_commit="$(git rev-parse --quiet --verify "refs/tags/${tag}^{commit}" || true)"
+  if [[ -n "${tag_commit}" && "${tag_commit}" == "$(git rev-parse HEAD)" ]]; then
+    echo "${tag}"
+  fi
+}
+
+# Succeeds if tag $1 is on origin. Dies if origin cannot be asked: guessing
+# "not there" would publish without a bump on a failed lookup.
+tag_on_origin() {
+  local refs
+  refs="$(git ls-remote --tags origin "refs/tags/$1")" ||
+    die "cannot list tags on origin (git ls-remote failed). Check network and auth, then re-run."
+  [[ -n "${refs}" ]]
+}
+
+# A version per change: revving a HEAD that already has its version would only
+# burn a version number on identical code.
+refuse_rev_without_commits() {
+  local head_tag
+  head_tag="$(current_tag_at_head)"
+  if [[ -n "${head_tag}" ]]; then
+    die "HEAD is already version [${head_tag}]; there are no commits to version. Land a change first."
+  fi
+}
+
+# ./rev-tag.sh after every change leaves the current version's tag local-only
+# until the next release. If HEAD is exactly that tagged commit, the release
+# publishes it as-is (no bump), so the gates run on the very commit the tag
+# publishes. Otherwise bump: the new version covers all commits since the last
+# release and older local-only tags are never published.
+decide_publish_current_tag() {
   local tag
   tag="$(current_version)"
-  if ! git rev-parse --quiet --verify "refs/tags/${tag}" >/dev/null; then
-    return 0 # no local tag for this version (e.g. first release) — nothing to check
+  if [[ -z "$(current_tag_at_head)" ]] || tag_on_origin "${tag}"; then
+    return 0 # HEAD has commits after its version, or that version is published — bump
   fi
-  if [[ -z "$(git ls-remote --tags origin "refs/tags/${tag}")" ]]; then
-    die "tag [${tag}] exists locally but was never pushed, so its GitHub Release was never published.
-Publish it first (this fires the release workflow):
-  git push origin ${tag}
-Or drop it if it was a mistake:
-  git tag -d ${tag}"
+  if [[ "${part_given}" == "1" ]]; then
+    echo "HEAD is tagged [${tag}] (not on origin), but [${part}] was passed: bumping ([${tag}] stays local)."
+    return 0
   fi
+  publish_current_tag=1
+  echo "HEAD is tagged [${tag}], which is not on origin yet: publishing it as-is (no bump). Pass patch|minor|major to bump instead."
 }
 
 current_version() {
@@ -211,7 +262,7 @@ verify_basics() {
   # The precheck reuses the bench harness's resolver, so run it only where that
   # harness (and thus playwright-core) is present — always the case in a real
   # release, whose `npm ci` above installs it. This guard lets a stubbed clone
-  # with no bench/ tree (the release-preflight test) fall straight through to a
+  # with no bench/ tree (a release-flow test) fall straight through to a
   # stubbed `npm run test:e2e:retrieval`, exercising the push flow without a browser.
   if [[ -f bench/harness/run.mjs ]]; then
     if ! node --input-type=module -e '
@@ -233,9 +284,9 @@ verify_basics() {
   step "E2E Obsidian gate"
   # macOS has no auto-download (scripts/setup-obsidian-bin.sh is Linux-only), so
   # default OBSIDIAN_PATH to the standard install and fail BEFORE the multi-minute
-  # run if it is absent. Guarded like the Chromium precheck above: the stubbed
-  # clone in scripts/release-preflight.test.mjs has no scripts/ tree and must fall
-  # through to its stubbed `npm run test:e2e:obsidian`.
+  # run if it is absent. Guarded like the Chromium precheck above: a stubbed
+  # test clone has no scripts/ tree and must fall through to its stubbed
+  # `npm run test:e2e:obsidian`.
   if [[ -f scripts/run-e2e-obsidian.sh && "$(uname -s)" == "Darwin" ]]; then
     export OBSIDIAN_PATH="${OBSIDIAN_PATH:-/Applications/Obsidian.app/Contents/MacOS/Obsidian}"
     if [[ ! -x "${OBSIDIAN_PATH}" ]]; then
@@ -263,17 +314,18 @@ finish() {
     # One atomic push: either both the commit and the tag land, or neither.
     # Pushing them separately can leave the commit on origin with no tag — and
     # it is the tag that publishes the release.
-    git push --atomic origin "${branch}" "${tag}"
+    # --no-follow-tags: never publish older local-only version tags along with it.
+    git push --atomic --no-follow-tags origin "${branch}" "${tag}"
     echo
     echo "Pushed. GitHub Actions (release.yml) is now building and publishing the release."
     echo "It will appear here once the run finishes:"
     echo "  https://github.com/nickolay-kondratyev/Obsidian-Seeker/releases"
   else
-    step "Tagged ${tag} locally — NOT pushed, NO release yet"
+    step "Version ${tag} is tagged locally — NOT pushed, NO release yet"
     echo "The GitHub Release is created by pushing the TAG. A plain 'git push' pushes"
     echo "only the commit and leaves GitHub with 'No releases published'."
     echo "Push both when ready (this fires the release workflow):"
-    echo "  git push --atomic origin ${branch} ${tag}"
+    echo "  git push --atomic --no-follow-tags origin ${branch} ${tag}"
   fi
 }
 
@@ -284,7 +336,9 @@ main() {
   if [[ "${tag_only}" == "0" ]]; then
     verify_basics
   fi
-  bump_and_tag
+  if [[ "${publish_current_tag}" == "0" ]]; then
+    bump_and_tag
+  fi
   finish
 }
 

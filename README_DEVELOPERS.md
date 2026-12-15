@@ -13,7 +13,8 @@ Back to the main [README](https://github.com/nickolay-kondratyev/Obsidian-Seeker
 | `npm run test:e2e:obsidian` | Real-Obsidian (Electron) Playwright suite — see [below](#e2e-real-obsidian). |
 | `npm run test:e2e` | The retrieval gate, then the Obsidian suite. |
 | `npm run bench` / `npm run bench:host` | Indexing-performance bench. See [`docs/perf-bench.md`](https://github.com/nickolay-kondratyev/Obsidian-Seeker/blob/main/docs/perf-bench.md). |
-| `./release.sh [patch\|minor\|major]` | Cut a release: preflight, all gates, version bump + tag, push (the tag push publishes the GitHub Release). |
+| `./rev-tag.sh [patch\|minor\|major]` | Bump version + commit + tag, locally only. Run after every change lands on `main`. |
+| `./release.sh [patch\|minor\|major]` | Cut a release: preflight, all gates, version bump + tag, push (the tag push publishes the GitHub Release). If HEAD already has the current version's tag, that tag is not on origin (left by `rev-tag.sh`) and no part is passed, it publishes that version without a bump. |
 
 ## E2E (real Obsidian)
 
