@@ -82,7 +82,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 
 | Filter | Example | Meaning |
 |---|---|---|
-| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included) |
+| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching: they list the matching notes, most recently modified first. |
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
 | Number property | `[rating>3]` | Numeric comparison on a number property |

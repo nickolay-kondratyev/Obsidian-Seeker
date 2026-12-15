@@ -3844,8 +3844,23 @@ export class SearchOrchestrator {
         };
     }
 
+    // Order of a filter-only query's browse (search() fast path), first rule wins:
+    //   1. `opened-after:` → most-recently-opened (or, with
+    //      openedAfterIncludesModified, modified) first: "what did I touch lately".
+    //   2. any tag (`#project`, `#a #b`, other filter operators allowed) → newest
+    //      LIVE file mtime first, independent of the Recency key: a tag is a
+    //      collection the user is working in, so the latest edits lead. Live,
+    //      not indexed, mtime so edits made outside Obsidian count at once.
+    //   3. everything else → the Recency-date browse order.
+    private browseFilterOnly(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] {
+        if (filters?.openedAfter) return browseByLastActivity(chunks, path => openedAfterActivityMs(filterCtx, path));
+        if (filters?.tags) return browseByLastActivity(chunks, path => this.liveModifiedMs(path));
+        return browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
+    }
+
     // The file's CURRENT mtime from the vault, not the indexed one: an edit made
-    // outside Obsidian should count for `opened-after:` before the index catches up.
+    // outside Obsidian should count (for `opened-after:` and the tag browse order)
+    // before the index catches up. undefined when the path is no longer a file.
     private liveModifiedMs(path: string): number | undefined {
         const file = this.app.vault.getAbstractFileByPath(path);
         return file instanceof TFile ? file.stat.mtime : undefined;
@@ -4044,8 +4059,9 @@ export class SearchOrchestrator {
         // ---- Filter-only fast path ------------------------------------
         // The query was nothing but operators (e.g. "#meetings", "path:X/*").
         // With no semantic/lexical text there is no relevance signal — this is
-        // a BROWSE, ordered by the explicit recency-desc sort in browseOrder
-        // (fusion.ts; keyed by the vault's recencyKey setting), NOT the ranking
+        // a BROWSE, ordered by an explicit time-desc sort (browseFilterOnly:
+        // last-opened for `opened-after:`, live mtime for tags, else the
+        // recencyKey date via fusion.ts browseOrder), NOT the ranking
         // formula. It must stay independent of rank()/RankingConfig so ranking
         // changes can never park the ordering out from under it again (audit
         // 2026-06-09 §1). Scores are honest zeros: nothing is scored here.
@@ -4059,13 +4075,7 @@ export class SearchOrchestrator {
             // throw most away would copy the whole matched set).
             const seenPaths = new Set<string>();
             const results: ScoredChunk[] = [];
-            // `opened-after:` browses most-recently-opened (or, with
-            // openedAfterIncludesModified, modified) first — the question is
-            // "what did I touch lately"; every other filter-only query keeps the
-            // Recency-date browse order.
-            const browsed = filters?.openedAfter
-                ? browseByLastActivity(matchedChunks, path => openedAfterActivityMs(filterCtx, path))
-                : browseOrder(matchedChunks, this.settings.recencyKey, this.settings.createdProp);
+            const browsed = this.browseFilterOnly(matchedChunks, filters, filterCtx);
             for (const c of browsed) {
                 if (seenPaths.has(c.note_path)) continue;
                 seenPaths.add(c.note_path);

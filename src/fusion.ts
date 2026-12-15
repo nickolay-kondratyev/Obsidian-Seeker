@@ -410,7 +410,8 @@ export function titleMatchBoost(query: string, chunks: TitleBoostChunk[], boost 
 
 // ---- Filter-only browse ordering ------------------------------------------
 //
-// Ordering for the filter-only fast path (search.ts): a query that is all
+// Default ordering for the filter-only fast path (search.ts browseFilterOnly;
+// tag-only and `opened-after:` browses use browseByLastActivity below): a query that is all
 // operators (`#meetings`, `path:X/*`) has no text for dense/BM25, so there is
 // no relevance signal — it's a BROWSE, and its order is an explicit
 // presentation sort, never the fusion formula. (Routing it through rank()
@@ -453,15 +454,15 @@ export function browseOrder<T extends BrowseChunk>(chunks: T[], key: RecencyKeyC
     return keyed.map(k => k.c);
 }
 
-// Ordering for a filter-only query that carries `opened-after:` (search.ts
-// filter-only fast path): the user asked "what did I open lately", so the browse
-// is most-recent-ACTIVITY first instead of browseOrder's Recency date. `activityMs`
-// is the caller's per-path time (search.ts passes query-parser's
-// openedAfterActivityMs: last-opened, or the later of opened/modified when
-// openedAfterIncludesModified is on). Same contract shape as browseOrder:
-// undefined-time chunks LAST (none pass the filter today, kept total so the sort
-// never drops input), then note_path, chunk_id ascending as the deterministic
-// tie-break.
+// Most-recent-ACTIVITY-first ordering for a filter-only query (search.ts
+// browseFilterOnly), instead of browseOrder's Recency date. `activityMs` is the
+// caller's per-path time: for `opened-after:`, query-parser's
+// openedAfterActivityMs (last-opened, or the later of opened/modified when
+// openedAfterIncludesModified is on); for a tag-only query, the live file mtime.
+// Same contract shape as browseOrder: undefined-time chunks LAST (e.g. a tag
+// browse row whose file was renamed/deleted before the index caught up; kept
+// total so the sort never drops input), then note_path, chunk_id ascending as the
+// deterministic tie-break.
 export function browseByLastActivity<T extends BrowseChunk>(chunks: T[], activityMs: (path: string) => number | undefined): T[] {
     const keyed = chunks.map(c => ({ c, ms: activityMs(c.note_path ?? '') }));
     keyed.sort((a, b) => {

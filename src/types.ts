@@ -333,7 +333,8 @@ export interface SeekerSettings {
 
     // Which per-chunk date "recent" means, vault-wide — the GLOBAL definition
     // behind the recency ε-tiebreaker (ranker.ts), the S1 recency candidate arm,
-    // the filter-only browse sort, AND the before:/after: date filter (all read
+    // the default filter-only browse sort (tag and opened-after: browses sort
+    // by their own time, search.ts browseFilterOnly), AND the before:/after: date filter (all read
     // it through fusion.ts recencyDate, so they cannot disagree). 'modified'
     // (DEFAULT) = file mtime as of indexing: the ONLY date every note is
     // guaranteed to carry, so it's the only generic default we can bank on
