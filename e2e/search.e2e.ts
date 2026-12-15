@@ -28,8 +28,10 @@ const SEEKER_DOM = {
 	noIndexTitle: "Your vault isn’t indexed yet", // curly apostrophe (U+2019), as rendered
 	resultRow: ".seeker-result:not(.seeker-skeleton)",
 	resultTitle: ".seeker-result-title",
-	/** `src/search-modal.ts` applyRowDates: a row's Modified / Created `<time>` values, in that order. */
-	resultDateValue: ".seeker-result-dates .seeker-result-date-val",
+	/** `src/search-modal.ts` applyRowDates: a row's Modified / Created lines (tooltip = ISO 8601), in that order. */
+	resultDateLine: ".seeker-result-dates .seeker-result-date",
+	/** Inside a date line: the visible time-ago `<time>` value. */
+	resultDateValue: ".seeker-result-date-val",
 	/** `src/query-field.ts`: a suggestion row's hint text, and a committed after: pill's value. */
 	suggItem: ".seeker-sugg-item",
 	suggHint: ".seeker-sugg-meta",
@@ -352,32 +354,42 @@ test("e1c. filter menu: clicking the search icon and picking \"Folder notes only
 /** ISO 8601 with seconds and a numeric UTC offset, e.g. `2026-12-15T09:41:03+01:00` (`src/local-iso-time.ts`). */
 const ISO_WITH_OFFSET_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/;
 const MS_PER_SECOND = 1000;
+/** `src/search-modal.ts` applyRowDates: the Modified line's tooltip lead, before `: <ISO>`. */
+const MODIFIED_TOOLTIP_PREFIX = "File last modified: ";
 
-test("e1d. result row: shows the file's Modified time as local ISO 8601 with offset", async ({}, testInfo) => {
+test("e1d. result row: shows the file's Modified time as time-ago text, local ISO 8601 in the tooltip", async ({}, testInfo) => {
+	// The old note is back-dated >= 30 days, the whole-days tier (`src/relative-time.ts`),
+	// so its text is stable for a day after setup: `60 days ago`.
 	const oldNote = DATE_FILTER_NOTES.old;
 	await openModal();
 	try {
 		// GIVEN the back-dated fixture note is listed
 		await page.keyboard.type(`${DATE_FILTER_TOKEN} `);
 		await expectResultsToShow([basenameOf(oldNote.path)]);
-		// WHEN its row's Modified value is read
+		// WHEN its row's Modified line is read
 		const row = page.locator(SEEKER_DOM.resultRow, {
 			has: page.locator(SEEKER_DOM.resultTitle, { hasText: new RegExp(`^${basenameOf(oldNote.path)}$`) }),
 		});
-		const modifiedIso = await row.locator(SEEKER_DOM.resultDateValue).first().getAttribute("datetime");
+		const modifiedLine = row.locator(SEEKER_DOM.resultDateLine).first();
+		const visibleText = await modifiedLine.locator(SEEKER_DOM.resultDateValue).textContent();
+		const tooltip = (await modifiedLine.getAttribute("title")) ?? "";
 		const { statMtimeMs, localOffsetMin } = await page.evaluate((p) => {
 			const mtime = (window as unknown as { app: any }).app.vault.getAbstractFileByPath(p).stat.mtime as number;
 			return { statMtimeMs: mtime, localOffsetMin: -new Date(mtime).getTimezoneOffset() };
 		}, oldNote.path);
-		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("result-dates.png") });
-		// THEN it is ISO 8601 with an offset AND names the file's real mtime (to the second)
-		expect(modifiedIso).toMatch(ISO_WITH_OFFSET_RE);
-		expect(Date.parse(modifiedIso ?? "")).toBe(Math.floor(statMtimeMs / MS_PER_SECOND) * MS_PER_SECOND);
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("result-dates-relative.png") });
+		// THEN the visible text is the file's age in whole days
+		expect(visibleText).toBe(`${oldNote.ageDays} days ago`);
+		// AND the tooltip names the file's real mtime (to the second) as ISO 8601 with an offset
+		expect(tooltip.slice(0, MODIFIED_TOOLTIP_PREFIX.length)).toBe(MODIFIED_TOOLTIP_PREFIX);
+		const tooltipIso = tooltip.slice(MODIFIED_TOOLTIP_PREFIX.length);
+		expect(tooltipIso).toMatch(ISO_WITH_OFFSET_RE);
+		expect(Date.parse(tooltipIso)).toBe(Math.floor(statMtimeMs / MS_PER_SECOND) * MS_PER_SECOND);
 		// AND its offset is Obsidian's local zone offset at that instant
 		const abs = Math.abs(localOffsetMin);
 		const pad = (n: number): string => String(n).padStart(2, "0");
 		const expectedOffset = `${localOffsetMin < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
-		expect(modifiedIso?.slice(-expectedOffset.length)).toBe(expectedOffset);
+		expect(tooltipIso.slice(-expectedOffset.length)).toBe(expectedOffset);
 	} finally {
 		await closeModal();
 	}

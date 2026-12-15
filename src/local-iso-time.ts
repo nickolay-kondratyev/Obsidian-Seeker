@@ -1,6 +1,7 @@
 // ISO 8601 timestamps with an explicit UTC offset (`2026-12-15T09:41:03+01:00`),
 // seconds precision. Pure and Obsidian-free. Used by the search modal's result
-// rows to show a file's Modified / Created times in the user's local zone.
+// rows for the TOOLTIP (and <time datetime>) of a file's Modified / Created
+// times; the visible text is relative-time.ts.
 //
 // Why not Date.toISOString(): it always projects to UTC (`…Z`), which hides the
 // user's wall-clock time. Why not Intl: no built-in format emits ISO 8601 with

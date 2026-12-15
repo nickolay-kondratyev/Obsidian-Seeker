@@ -33,6 +33,7 @@ import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
 import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
 import { formatLocalIsoWithOffset } from './local-iso-time';
+import { formatTimeAgo } from './relative-time';
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -190,8 +191,9 @@ interface SeekerResultRow {
     snippetEl: HTMLElement;
     metaEl: HTMLElement;
     scoreEl: HTMLElement;
-    // Right-hand column: the file's Modified / Created times (live TFile.stat,
-    // local ISO 8601 with offset). Repainted only when `dataset.sig` changes.
+    // Right-hand column: the file's Modified / Created times (live TFile.stat)
+    // as "time ago" text, local ISO 8601 with offset in the tooltip. Repainted
+    // only when `dataset.sig` (stats + shown text) changes.
     datesEl: HTMLElement;
     // Always in the title line's layout; CSS hides it on unselected rows
     // (visibility, not display) so a long title's ellipsis never shifts.
@@ -1016,8 +1018,10 @@ export class SeekerSearchModal extends Modal {
         // reused in place by index, so re-running a query that still has ≥PAGE_SIZE
         // hits repaints those slots rather than flashing.
         this.shownCount = Math.min(PAGE_SIZE, results.length);
+        // One clock read per render: every row's "time ago" shares one `now`.
+        const nowMs = Date.now();
         for (let i = 0; i < this.shownCount; i++) {
-            this.applyRow(this.ensureRow(i), results[i], i + 1);
+            this.applyRow(this.ensureRow(i), results[i], i + 1, nowMs);
         }
         while (this.rows.length > this.shownCount) {
             this.rows.pop()?.el.remove();
@@ -1042,8 +1046,9 @@ export class SeekerSearchModal extends Modal {
             Math.max(target, this.shownCount + PAGE_SIZE),
             this.currentResults.length,
         );
+        const nowMs = Date.now();
         for (let i = this.shownCount; i < next; i++) {
-            this.applyRow(this.ensureRow(i), this.currentResults[i], i + 1);
+            this.applyRow(this.ensureRow(i), this.currentResults[i], i + 1, nowMs);
         }
         this.shownCount = next;
         this.updateSentinel();
@@ -1138,7 +1143,7 @@ export class SeekerSearchModal extends Modal {
     }
 
     // Update one row's contents to a result, repainting only what changed.
-    private applyRow(row: SeekerResultRow, r: ScoredChunk, rank: number): void {
+    private applyRow(row: SeekerResultRow, r: ScoredChunk, rank: number, nowMs: number): void {
         row.data = r;
         row.rank = rank;
 
@@ -1196,7 +1201,7 @@ export class SeekerSearchModal extends Modal {
             row.metaEl.toggle(created.length > 0 || tags.length > 0);
         }
 
-        this.applyRowDates(row, r.note_path);
+        this.applyRowDates(row, r.note_path, nowMs);
 
         // Score line, gated on the Display scores setting. Shows the calibrated
         // "Matching %" (the headline relevance read) plus the two ranking bonuses
@@ -1267,26 +1272,31 @@ export class SeekerSearchModal extends Modal {
     // Paint the row's Modified / Created column from the LIVE file stats (not
     // the index: the stored chunk has no ctime, and mtime there can lag an
     // unindexed edit). Hidden when the path no longer resolves to a file.
-    private applyRowDates(row: SeekerResultRow, notePath: string): void {
+    // Visible text is relative to `nowMs` (one per render, no live ticking);
+    // the tooltip carries the precise local ISO 8601 value.
+    private applyRowDates(row: SeekerResultRow, notePath: string, nowMs: number): void {
         const file = this.app.vault.getAbstractFileByPath(notePath);
         const stat = file instanceof TFile ? file.stat : null;
-        const sig = stat ? `${stat.mtime}|${stat.ctime}` : '';
+        // ctime 0 = the platform reported no creation time; omit, never 1970.
+        const hasCreated = stat !== null && stat.ctime > 0;
+        const modifiedAgo = stat ? formatTimeAgo(stat.mtime, nowMs) : '';
+        const createdAgo = hasCreated ? formatTimeAgo(stat.ctime, nowMs) : '';
+        const sig = stat ? `${stat.mtime}|${stat.ctime}|${modifiedAgo}|${createdAgo}` : '';
         if (row.datesEl.dataset.sig === sig) return;
         row.datesEl.dataset.sig = sig;
         row.datesEl.empty();
         row.datesEl.toggle(stat !== null);
         if (!stat) return;
-        const line = (label: string, tooltip: string, epochMs: number) => {
-            const el = row.datesEl.createDiv({ cls: 'seeker-result-date', attr: { title: tooltip } });
-            el.createSpan({ cls: 'seeker-result-date-lbl', text: label });
+        const line = (label: string, tooltipLead: string, epochMs: number, ago: string) => {
             const iso = formatLocalIsoWithOffset(epochMs);
-            el.createEl('time', { cls: 'seeker-result-date-val', text: iso, attr: { datetime: iso } });
+            const el = row.datesEl.createDiv({ cls: 'seeker-result-date', attr: { title: `${tooltipLead}: ${iso}` } });
+            el.createSpan({ cls: 'seeker-result-date-lbl', text: label });
+            el.createEl('time', { cls: 'seeker-result-date-val', text: ago, attr: { datetime: iso } });
         };
         // Tooltips say these are FILE times: the meta line's `created` is the
         // note's frontmatter property, which can differ (e.g. a copied note).
-        line('Modified', 'File last modified (local time)', stat.mtime);
-        // ctime 0 = the platform reported no creation time; omit, never 1970.
-        if (stat.ctime > 0) line('Created', 'File created on this device (local time)', stat.ctime);
+        line('Modified', 'File last modified', stat.mtime, modifiedAgo);
+        if (hasCreated) line('Created', 'File created on this device', stat.ctime, createdAgo);
     }
 
     // The mark matcher for the current query (see snippetMarkCache). Same term

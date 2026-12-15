@@ -16,7 +16,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 - **52 languages** (plus code).
 - **Notes, Bases and Canvas** — indexes markdown notes, Bases (`.base`) and Canvas boards (`.canvas`). Opening a Canvas result jumps to the matching card when it can.
 - **Text inside images** (OCR) — screenshots, whiteboard photos and scanned pages become searchable. See [below](#image-ocr).
-- **File dates on every result** — each result shows when the file was last modified and created (on this device), in ISO 8601 in your local time zone (e.g. `2026-12-15T09:41:03+01:00`).
+- **File dates on every result** — each result shows how long ago the file was last modified and created (on this device), e.g. `33m ago`, `2:33h ago`, `5 days 3h ago`. Hover for the exact time in ISO 8601 in your local time zone (e.g. `2026-12-15T09:41:03+01:00`).
 - **Folder and file names count** — `tom links kindle` finds `person/Tom/links/send-to-kindle.md`.
 - **Mobile support** with an index that syncs across your devices.
 

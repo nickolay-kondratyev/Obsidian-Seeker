@@ -611,17 +611,21 @@
     grid-column: 1;
 }
 
-/* File Modified / Created times (search-modal.ts applyRowDates). Faint,
-   small, monospace + tabular figures so the two ISO stamps align. */
+/* File Modified / Created times as "time ago" text (search-modal.ts
+   applyRowDates; the precise ISO value is the tooltip). Faint and small,
+   interface font (it reads as prose, not a stamp) with tabular figures.
+   min-width fits the longest common text ("Modified 29 days 23h ago"), so
+   every row's column, and so its snippet clip edge, lines up; rarer longer
+   text just widens that row's column (nowrap, never clipped). */
 .seeker-result > .seeker-result-dates {
     grid-column: 2;
     grid-row: 1 / span 3;
     align-self: start;
+    min-width: 12.5em;
     padding-top: 2px;
     font-size: 11px;
     line-height: 1.45;
     color: var(--text-faint);
-    font-family: var(--font-monospace);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     text-align: right;
@@ -629,7 +633,6 @@
 
 .seeker-result-date-lbl {
     margin-right: 6px;
-    font-family: var(--font-interface);
 }
 
 .seeker-result-date-val {
@@ -642,6 +645,7 @@
     .seeker-result > .seeker-result-dates {
         grid-column: 1;
         grid-row: auto;
+        min-width: 0;
         margin-top: 4px;
         padding-top: 0;
         text-align: left;
