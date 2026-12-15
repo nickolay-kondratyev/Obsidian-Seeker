@@ -32,6 +32,7 @@ import { ImageResultOpener, referrersOf, embedLineFor, type ImageOpenTarget } fr
 import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
 import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
+import { formatLocalIsoWithOffset } from './local-iso-time';
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -189,6 +190,11 @@ interface SeekerResultRow {
     snippetEl: HTMLElement;
     metaEl: HTMLElement;
     scoreEl: HTMLElement;
+    // Right-hand column: the file's Modified / Created times (live TFile.stat,
+    // local ISO 8601 with offset). Repainted only when `dataset.sig` changes.
+    datesEl: HTMLElement;
+    // Always in the title line's layout; CSS hides it on unselected rows
+    // (visibility, not display) so a long title's ellipsis never shifts.
     keycapEl: HTMLElement;
     data: ScoredChunk;
     rank: number;
@@ -1104,7 +1110,10 @@ export class SeekerSearchModal extends Modal {
             snippetEl: el.createDiv({ cls: 'seeker-result-snippet' }),
             metaEl: el.createDiv({ cls: 'seeker-result-meta' }),
             scoreEl: el.createDiv({ cls: 'seeker-result-score' }),
-            keycapEl: el.createEl('kbd', { cls: 'seeker-result-kbd', text: '↵' }),
+            datesEl: el.createDiv({ cls: 'seeker-result-dates' }),
+            // In the title line (after the title) rather than absolutely placed
+            // at the row's top-right corner, which the dates column now owns.
+            keycapEl: top.createEl('kbd', { cls: 'seeker-result-kbd', text: '↵' }),
             data: null as unknown as ScoredChunk,
             rank: i + 1,
             lastSnippet: '\0', // sentinel ≠ any real snippet so first apply renders
@@ -1187,6 +1196,8 @@ export class SeekerSearchModal extends Modal {
             row.metaEl.toggle(created.length > 0 || tags.length > 0);
         }
 
+        this.applyRowDates(row, r.note_path);
+
         // Score line, gated on the Display scores setting. Shows the calibrated
         // "Matching %" (the headline relevance read) plus the two ranking bonuses
         // it EXCLUDES — recency and title boost — so a rank-vs-strength divergence
@@ -1253,6 +1264,31 @@ export class SeekerSearchModal extends Modal {
             .catch(() => wrapper.setText(snippet));
     }
 
+    // Paint the row's Modified / Created column from the LIVE file stats (not
+    // the index: the stored chunk has no ctime, and mtime there can lag an
+    // unindexed edit). Hidden when the path no longer resolves to a file.
+    private applyRowDates(row: SeekerResultRow, notePath: string): void {
+        const file = this.app.vault.getAbstractFileByPath(notePath);
+        const stat = file instanceof TFile ? file.stat : null;
+        const sig = stat ? `${stat.mtime}|${stat.ctime}` : '';
+        if (row.datesEl.dataset.sig === sig) return;
+        row.datesEl.dataset.sig = sig;
+        row.datesEl.empty();
+        row.datesEl.toggle(stat !== null);
+        if (!stat) return;
+        const line = (label: string, tooltip: string, epochMs: number) => {
+            const el = row.datesEl.createDiv({ cls: 'seeker-result-date', attr: { title: tooltip } });
+            el.createSpan({ cls: 'seeker-result-date-lbl', text: label });
+            const iso = formatLocalIsoWithOffset(epochMs);
+            el.createEl('time', { cls: 'seeker-result-date-val', text: iso, attr: { datetime: iso } });
+        };
+        // Tooltips say these are FILE times: the meta line's `created` is the
+        // note's frontmatter property, which can differ (e.g. a copied note).
+        line('Modified', 'File last modified (local time)', stat.mtime);
+        // ctime 0 = the platform reported no creation time; omit, never 1970.
+        if (stat.ctime > 0) line('Created', 'File created on this device (local time)', stat.ctime);
+    }
+
     // The mark matcher for the current query (see snippetMarkCache). Same term
     // prep as the window chooser in search.ts — seekerTokenize + processQueryTerm
     // with raw+processed alternates — so what gets marked is exactly the
@@ -1302,7 +1338,7 @@ export class SeekerSearchModal extends Modal {
         this.applySelection();
     }
 
-    // Paint the selected row (class + ↵ keycap) and, when `scroll`, keep it in
+    // Paint the selected row (class; CSS shows its ↵ keycap) and, when `scroll`, keep it in
     // view. Manual scroll math against the list's scrollTop/clientHeight, NOT
     // scrollIntoView (which would also scroll the whole modal/page). Hover passes
     // scroll=false to avoid a mousemove↔scroll feedback loop (see the row's
@@ -1311,7 +1347,6 @@ export class SeekerSearchModal extends Modal {
         this.rows.forEach((row, i) => {
             const sel = i === this.selectedIndex;
             row.el.toggleClass('is-selected', sel);
-            row.keycapEl.toggle(sel);
         });
         this.resultMap?.setSelected(this.selectedIndex);
         if (!scroll) return;

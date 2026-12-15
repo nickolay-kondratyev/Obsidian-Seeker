@@ -536,6 +536,8 @@
     min-height: 0;
     overflow-y: auto;
     padding: 6px;
+    /* Named query container for the row's narrow-width layout (dates column). */
+    container: seeker-results / inline-size;
 }
 /* Resting state: the results body is emptied (renderResting), so drop its padding too —
    the modal collapses to just the query field + footer (and the banner slot, which has
@@ -594,9 +596,56 @@
 
 .seeker-result {
     position: relative;
+    /* Two columns: the row's text lines stack on the left; the file dates
+       column (.seeker-result-dates) sits on the right, top-aligned. The column
+       keeps its width for the whole row, so single-line snippets clip earlier. */
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
     padding: 9px 12px;
     border-radius: 9px;
     cursor: pointer;
+}
+
+.seeker-result > * {
+    grid-column: 1;
+}
+
+/* File Modified / Created times (search-modal.ts applyRowDates). Faint,
+   small, monospace + tabular figures so the two ISO stamps align. */
+.seeker-result > .seeker-result-dates {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    align-self: start;
+    padding-top: 2px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--text-faint);
+    font-family: var(--font-monospace);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-align: right;
+}
+
+.seeker-result-date-lbl {
+    margin-right: 6px;
+    font-family: var(--font-interface);
+}
+
+.seeker-result-date-val {
+    color: var(--text-muted);
+}
+
+/* A narrow list (mobile) has no room for a side column: drop the dates
+   under the row's other lines, left-aligned. */
+@container seeker-results (max-width: 520px) {
+    .seeker-result > .seeker-result-dates {
+        grid-column: 1;
+        grid-row: auto;
+        margin-top: 4px;
+        padding-top: 0;
+        text-align: left;
+    }
 }
 
 /* Infinite-scroll tail target. Present only while more rows remain to reveal
@@ -748,11 +797,16 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* The ↵ keycap on the selected row. */
+/* The ↵ keycap at the end of the title line, shown on the selected row only.
+   visibility (not display) keeps its space reserved, so selecting a row never
+   re-truncates a long title. */
 .seeker-result-kbd {
-    position: absolute;
-    right: 12px;
-    top: 9px;
+    flex: none;
+    margin-left: auto;
+}
+
+.seeker-result:not(.is-selected) .seeker-result-kbd {
+    visibility: hidden;
 }
 
 .seeker-empty {

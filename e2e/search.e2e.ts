@@ -28,6 +28,8 @@ const SEEKER_DOM = {
 	noIndexTitle: "Your vault isn’t indexed yet", // curly apostrophe (U+2019), as rendered
 	resultRow: ".seeker-result:not(.seeker-skeleton)",
 	resultTitle: ".seeker-result-title",
+	/** `src/search-modal.ts` applyRowDates: a row's Modified / Created `<time>` values, in that order. */
+	resultDateValue: ".seeker-result-dates .seeker-result-date-val",
 	/** `src/query-field.ts`: a suggestion row's hint text, and a committed after: pill's value. */
 	suggItem: ".seeker-sugg-item",
 	suggHint: ".seeker-sugg-meta",
@@ -342,6 +344,40 @@ test("e1c. filter menu: clicking the search icon and picking \"Folder notes only
 		// THEN only the folder note is listed, and the typed token is still in the query
 		await expectResultsToShow([folderNoteTitle], [siblingTitle]);
 		await expect(page.locator(SEEKER_DOM.edit)).toHaveText(new RegExp(FOLDER_NOTE_TOKEN));
+	} finally {
+		await closeModal();
+	}
+});
+
+/** ISO 8601 with seconds and a numeric UTC offset, e.g. `2026-12-15T09:41:03+01:00` (`src/local-iso-time.ts`). */
+const ISO_WITH_OFFSET_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/;
+const MS_PER_SECOND = 1000;
+
+test("e1d. result row: shows the file's Modified time as local ISO 8601 with offset", async ({}, testInfo) => {
+	const oldNote = DATE_FILTER_NOTES.old;
+	await openModal();
+	try {
+		// GIVEN the back-dated fixture note is listed
+		await page.keyboard.type(`${DATE_FILTER_TOKEN} `);
+		await expectResultsToShow([basenameOf(oldNote.path)]);
+		// WHEN its row's Modified value is read
+		const row = page.locator(SEEKER_DOM.resultRow, {
+			has: page.locator(SEEKER_DOM.resultTitle, { hasText: new RegExp(`^${basenameOf(oldNote.path)}$`) }),
+		});
+		const modifiedIso = await row.locator(SEEKER_DOM.resultDateValue).first().getAttribute("datetime");
+		const { statMtimeMs, localOffsetMin } = await page.evaluate((p) => {
+			const mtime = (window as unknown as { app: any }).app.vault.getAbstractFileByPath(p).stat.mtime as number;
+			return { statMtimeMs: mtime, localOffsetMin: -new Date(mtime).getTimezoneOffset() };
+		}, oldNote.path);
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("result-dates.png") });
+		// THEN it is ISO 8601 with an offset AND names the file's real mtime (to the second)
+		expect(modifiedIso).toMatch(ISO_WITH_OFFSET_RE);
+		expect(Date.parse(modifiedIso ?? "")).toBe(Math.floor(statMtimeMs / MS_PER_SECOND) * MS_PER_SECOND);
+		// AND its offset is Obsidian's local zone offset at that instant
+		const abs = Math.abs(localOffsetMin);
+		const pad = (n: number): string => String(n).padStart(2, "0");
+		const expectedOffset = `${localOffsetMin < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+		expect(modifiedIso?.slice(-expectedOffset.length)).toBe(expectedOffset);
 	} finally {
 		await closeModal();
 	}
