@@ -34,6 +34,7 @@ import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
 import { formatLocalIsoWithOffset } from './local-iso-time';
 import { formatTimeAgo } from './relative-time';
+import { directMatchLabel, directMatchTooltip, type DirectMatchKey } from './direct-match';
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -191,6 +192,9 @@ interface SeekerResultRow {
     snippetEl: HTMLElement;
     metaEl: HTMLElement;
     scoreEl: HTMLElement;
+    // "Direct match · id = …" badge under the title, shown only on a row a
+    // direct-match rule pinned (ScoredChunk.directMatch); empty + hidden otherwise.
+    directEl: HTMLElement;
     // Right-hand column: the file's Modified / Created times (live TFile.stat)
     // as "time ago" text, local ISO 8601 with offset in the tooltip. Repainted
     // only when `dataset.sig` (stats + shown text) changes.
@@ -1104,10 +1108,13 @@ export class SeekerSearchModal extends Modal {
         const row: SeekerResultRow = {
             el,
             titleEl: top.createDiv({ cls: 'seeker-result-title' }),
+            // Own line under the title (parented to `el`, created before the
+            // breadcrumb): in the title line it squeezed the title in a narrow list.
+            directEl: el.createDiv({ cls: 'seeker-result-direct' }),
             // Breadcrumb is parented to `el` (not `top`) so it drops onto its own
             // line below the title instead of competing for the title's horizontal
-            // space and forcing a truncating ellipsis. Created after `top` → sits
-            // directly under the title, above the snippet.
+            // space and forcing a truncating ellipsis. Created after `top` (and the
+            // direct-match badge) → sits under the title, above the snippet.
             breadcrumbEl: el.createDiv({ cls: 'seeker-result-path' }),
             // Sits under the breadcrumb, above the snippet — "in: <Note>" for an
             // image result. Plain text (a note NAME, not markdown), so no renderer.
@@ -1202,6 +1209,7 @@ export class SeekerSearchModal extends Modal {
         }
 
         this.applyRowDates(row, r.note_path, nowMs);
+        this.applyRowDirectMatch(row, r.directMatch);
 
         // Score line, gated on the Display scores setting. Shows the calibrated
         // "Matching %" (the headline relevance read) plus the two ranking bonuses
@@ -1217,7 +1225,9 @@ export class SeekerSearchModal extends Modal {
         // calibrate (the settings toggle is disabled there too). strength == null
         // means the corpus isn't calibrated yet → hide the line, no rank fallback.
         const scoresMeaningful = this.app.vault.getMarkdownFiles().length >= MATCH_STRENGTH_MIN_NOTES;
-        if (this.settings.showScores && scoresMeaningful && hasTextQuery && strength != null) {
+        // A direct-match row is ranked by its rule, not a score (a pinned-only row
+        // has none): its badge replaces the score line.
+        if (!r.directMatch && this.settings.showScores && scoresMeaningful && hasTextQuery && strength != null) {
             // Title shown as a normalized [0,1] match strength (1 = full known-item
             // title match), mirroring how recency renders its raw signal rather than
             // the weighted contribution that enters `final`.
@@ -1267,6 +1277,19 @@ export class SeekerSearchModal extends Modal {
                 if (re) decorateSnippetMarks(wrapper, re);
             })
             .catch(() => wrapper.setText(snippet));
+    }
+
+    // Mark a row a direct-match rule pinned: accent class on the row + the label
+    // badge under the title (tooltip says why). Cleared on a regular row, since
+    // rows are reused across searches.
+    private applyRowDirectMatch(row: SeekerResultRow, key: DirectMatchKey | undefined): void {
+        const label = key ? directMatchLabel(key) : '';
+        row.el.toggleClass('is-direct-match', key !== undefined);
+        row.directEl.toggle(key !== undefined);
+        if (row.directEl.textContent === label) return;
+        row.directEl.setText(label);
+        if (key) row.directEl.setAttr('title', directMatchTooltip(key));
+        else row.directEl.removeAttribute('title');
     }
 
     // Paint the row's Modified / Created column from the LIVE file stats (not

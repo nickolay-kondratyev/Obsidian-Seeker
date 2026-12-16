@@ -29,6 +29,7 @@ import { pluginIdentity, identityMatches, identityFromMeta } from './identity';
 import { sweepOrphanTmpFiles } from './sidecar';
 import type { SeekerSettings, IndexCompleteEntry, ModelDeliveryEntry, ModelOverride, Pooling } from './types';
 import { DEFAULT_SETTINGS, settingsFromPersisted } from './types';
+import { cliSearchJson, cliSearchText } from './cli-search-output';
 import { IndexStore, indexDbPrefix } from './index-store';
 import { SeekerLogger } from './logger';
 import { Forensics } from './forensics';
@@ -658,8 +659,9 @@ export default class SeekerPlugin extends Plugin {
         // void (their job is to open the modal), so they can never feed the CLI —
         // that is why `seeker:seeker-search` was unreachable. Output defaults to a
         // readable text list (rank/score/path/excerpt); `format=json` emits the
-        // machine shape (path/title/score/excerpt), matching the predecessor
-        // plugin so the same parsing works.
+        // machine shape (path/title/score/excerpt, plus `directMatch` on a pinned
+        // row), matching the predecessor plugin so the same parsing works.
+        // Formatting + direct-match contract: cli-search-output.ts.
         const registerCliHandler = (this as unknown as {
             registerCliHandler?: (
                 id: string,
@@ -737,42 +739,7 @@ export default class SeekerPlugin extends Plugin {
                             return orchestrator.search(query, topK, recencyOverride);
                         });
 
-                        // ---- format=json: programmatic / piped callers ---------
-                        if (asJson) {
-                            const mapped = results.map(r => {
-                                const base: Record<string, unknown> = {
-                                    path: r.note_path,
-                                    // displayTitle carries the "(part N)" marker for
-                                    // split chunks (absent otherwise); title itself is
-                                    // now the clean, embedded/indexed form.
-                                    title: r.displayTitle ?? r.title,
-                                    score: r.score,
-                                    excerpt: r.snippet ?? '',
-                                };
-                                return base;
-                            });
-                            return JSON.stringify({ results: mapped, query, count: mapped.length });
-                        }
-
-                        // ---- default: human-readable text ----------------------
-                        // Minified single-line JSON wraps into an unreadable wall
-                        // in a terminal. The readable form emits real newlines —
-                        // one record per block: "rank  score  path", with the
-                        // excerpt indented to align beneath the path.
-                        if (results.length === 0) return `Seeker · "${query}" · no results`;
-
-                        const INDENT = ' '.repeat(11); // width of "NN  0.000  "
-                        const lines: string[] = [
-                            `Seeker · "${query}" · ${results.length} result${results.length === 1 ? '' : 's'}`,
-                            '',
-                        ];
-                        results.forEach((r, i) => {
-                            lines.push(`${String(i + 1).padStart(2, ' ')}  ${r.score.toFixed(3)}  ${r.note_path}`);
-                            const excerpt = (r.snippet ?? '').replace(/\s+/g, ' ').trim();
-                            if (excerpt) lines.push(`${INDENT}${excerpt.length > 160 ? excerpt.slice(0, 159) + '…' : excerpt}`);
-                            lines.push('');
-                        });
-                        return lines.join('\n').replace(/\n+$/, '');
+                        return asJson ? cliSearchJson(results, query) : cliSearchText(results, query);
                     } catch (err) {
                         return fail(err instanceof Error ? err.message : String(err));
                     }

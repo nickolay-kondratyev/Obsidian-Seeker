@@ -165,3 +165,18 @@ export function mergePinnedResults<T extends { note_path: string }>(pinned: read
     const pinnedPaths = new Set(pinned.map(p => p.note_path));
     return [...pinned, ...regular.filter(r => !pinnedPaths.has(r.note_path))].slice(0, topK);
 }
+
+// ---- Display copy (search modal row badge + seeker:search CLI) ----------------
+// User words: "Direct match" is the settings section name, "property" the
+// frontmatter term. Shown INSTEAD of the hybrid score on a pinned row: its rank
+// comes from the rule, not from a score.
+
+// One-line label, e.g. "Direct match · id = tid_abc123_e".
+export function directMatchLabel(key: DirectMatchKey): string {
+    return `Direct match · ${key.field} = ${key.value}`;
+}
+
+// Hover explanation: why the row is first and where the rule lives.
+export function directMatchTooltip(key: DirectMatchKey): string {
+    return `Shown first: its "${key.field}" property equals ${key.value}. Rules: Settings → Seeker → Direct matches.`;
+}

@@ -3,8 +3,10 @@ import {
     DEFAULT_DIRECT_MATCH_RULES,
     compileDirectMatchRules,
     directMatchKeys,
+    directMatchLabel,
     directMatchRuleError,
     directMatchRulesFromPersisted,
+    directMatchTooltip,
     matchingDirectMatchKey,
     mergePinnedResults,
     selectDirectMatchRows,
@@ -161,5 +163,17 @@ describe('mergePinnedResults', () => {
 
     it('GIVEN nothing pinned THEN returns the regular results unchanged', () => {
         expect(mergePinnedResults([], [r('a'), r('b')], 10).map(x => x.note_path)).toEqual(['a', 'b']);
+    });
+});
+
+describe('directMatch display copy', () => {
+    const key = { field: 'id', value: 'tid_abc_e' };
+
+    it('GIVEN a key THEN the label names the property and the value', () => {
+        expect(directMatchLabel(key)).toBe('Direct match · id = tid_abc_e');
+    });
+
+    it('GIVEN a key THEN the tooltip explains why the row is first and where the rules live', () => {
+        expect(directMatchTooltip(key)).toBe('Shown first: its "id" property equals tid_abc_e. Rules: Settings → Seeker → Direct matches.');
     });
 });

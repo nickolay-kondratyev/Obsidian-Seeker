@@ -801,6 +801,44 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* Direct-match row (search-modal.ts applyRowDirectMatch): a note a direct-match
+   rule pinned above the ranked results. A short accent bar on the left edge plus
+   a faint accent tint marks it at a glance; the badge under the title says why
+   (label text, tooltip). Accent tokens keep it right in light and dark themes.
+   The tint yields to the selection background. */
+.seeker-result.is-direct-match::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--interactive-accent);
+}
+
+.seeker-result.is-direct-match:not(.is-selected) {
+    background: color-mix(in srgb, var(--interactive-accent) 6%, transparent);
+}
+
+/* Its own line under the title; sized to its text (justify-self), clipped
+   with an ellipsis when a long value meets a narrow list. */
+.seeker-result-direct {
+    justify-self: start;
+    max-width: 100%;
+    margin-top: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text-accent);
+    background: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* The ↵ keycap at the end of the title line, shown on the selected row only.
    visibility (not display) keeps its space reserved, so selecting a row never
    re-truncates a long title. */

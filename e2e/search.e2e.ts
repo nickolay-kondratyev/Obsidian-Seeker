@@ -28,6 +28,8 @@ const SEEKER_DOM = {
 	noIndexTitle: "Your vault isn’t indexed yet", // curly apostrophe (U+2019), as rendered
 	resultRow: ".seeker-result:not(.seeker-skeleton)",
 	resultTitle: ".seeker-result-title",
+	/** `src/search-modal.ts` applyRowDirectMatch: the "Direct match · <property> = <value>" badge (hidden on ranked rows). */
+	resultDirectBadge: ".seeker-result-direct",
 	/** `src/search-modal.ts` applyRowDates: a row's Modified / Created lines (tooltip = ISO 8601), in that order. */
 	resultDateLine: ".seeker-result-dates .seeker-result-date",
 	/** Inside a date line: the visible time-ago `<time>` value. */
@@ -955,7 +957,7 @@ const DIRECT_MATCH_ID = "tid_e2edirectmatch_e";
 const DIRECT_MATCH_NOTE_PATH = "e2e-direct-match-target.md";
 const DIRECT_MATCH_LOUD_NOTE_PATH = "e2e-direct-match-mentions.md";
 
-test("e7. direct match: typing a note's frontmatter id lists that note first; the settings tab shows the default rule", async ({}, testInfo) => {
+test("e7. direct match: typing a note's frontmatter id lists that note first, labeled; the settings tab shows the default rule", async ({}, testInfo) => {
 	// GIVEN a note with the id in frontmatter only, and a note that repeats it in its text
 	await createAndIndexNote(DIRECT_MATCH_NOTE_PATH, `---\nid: ${DIRECT_MATCH_ID}\n---\nQuarterly planning notes for the garden project.\n`);
 	await createAndIndexNote(
@@ -968,6 +970,15 @@ test("e7. direct match: typing a note's frontmatter id lists that note first; th
 		await page.keyboard.type(DIRECT_MATCH_ID);
 		// THEN the note whose id equals it is the first row
 		await expect.poll(async () => (await waitForResults())[0], { timeout: RESULTS_TIMEOUT_MS }).toBe(titleOf(DIRECT_MATCH_NOTE_PATH));
+		// AND only that row carries the direct-match label (the ranked note that repeats the id does not)
+		const rowOf = (notePath: string) =>
+			page.locator(SEEKER_DOM.resultRow, {
+				has: page.locator(SEEKER_DOM.resultTitle, { hasText: new RegExp(`^${titleOf(notePath)}$`) }),
+			});
+		await expect(rowOf(DIRECT_MATCH_NOTE_PATH).locator(SEEKER_DOM.resultDirectBadge)).toHaveText(`Direct match · id = ${DIRECT_MATCH_ID}`);
+		await expect(rowOf(DIRECT_MATCH_LOUD_NOTE_PATH)).toBeVisible(); // a hidden badge on a missing row proves nothing
+		await expect(rowOf(DIRECT_MATCH_LOUD_NOTE_PATH).locator(SEEKER_DOM.resultDirectBadge)).toBeHidden();
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-direct-match.png") });
 	} finally {
 		await closeModal();
 	}

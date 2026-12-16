@@ -87,7 +87,8 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   it, and a double-click resets the default split.
 - **e7.** Direct match (`src/direct-match.ts`): with the default rule
   (`^tid_.*_e$` → `id`), typing a note's frontmatter `id` lists that note first,
-  above a note that repeats the id in its title and body. Then the settings tab
+  above a note that repeats the id in its title and body; only that row shows the
+  "Direct match · id = …" badge (`modal-direct-match.png`). Then the settings tab
   shows the default rule row (after the stats-driven re-render) and saves
   `settings-direct-matches.png` for a visual check.
 
