@@ -50,6 +50,7 @@ import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
 import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
+import { compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows } from './direct-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
 
@@ -128,6 +129,8 @@ const FULL_PREEMPT_WEDGE_EPISODES = 3;
 // every retried pass (catch-up bursts re-fire), and the condition can persist for
 // hours — one Notice per pass would be a toast storm saying the same thing.
 const QUOTA_NOTICE_MIN_INTERVAL_MS = 5 * 60_000;
+// Max characters of a result row's snippet (makeSnippet), every search path.
+const RESULT_SNIPPET_MAX_CHARS = 200;
 
 // ---- Stage-1 candidate-gen caps (Seek Retrieval Relevance & Query §Two-Stage
 // ANN → Rerank, the [!done] callout). The union of the three arms feeds the fp32
@@ -3929,6 +3932,92 @@ export class SearchOrchestrator {
         return rankSimilarNotes(queries, candidates, topK).map(toSimilarResult);
     }
 
+    // The ONE eligibility mask for a query (hybridSearch and directMatchResults
+    // share it, so a pinned note obeys exactly the filters a ranked one does).
+    private async querySelectionMask(frame: ResidentFrame, filters: QueryFilters | null, filterCtx: FilterContext): Promise<boolean[] | undefined> {
+        const matcher = filters ? compileMatcher(filters, filterCtx) : null;
+        // buildSelectionMask folds frame liveness (validRows) AND the inline
+        // filter into one mask, so a single downstream `mask` carries BOTH to
+        // every consumer: the binary scan, the bm25/recency selection arms, the
+        // filter-only browse loop, direct-match pins, and the negation AND below. Tombstoned rows
+        // (incremental deletes awaiting compaction) are excluded everywhere —
+        // including the browse path, whose `!mask ||` short-circuit would
+        // otherwise admit holes. undefined only when fully-live AND unfiltered
+        // (the byte-identical no-filter fast path).
+        let mask = buildSelectionMask(frame.orderedChunks, frame.validRows, frame.tombstoneCount, matcher);
+
+        // Note-level negation (`-term`). compileMatcher is metadata-only and a
+        // per-chunk predicate, so it can't express "drop the whole note if any
+        // chunk contains X" — we resolve that here over the full corpus and AND
+        // it into the same selection mask. Obsidian's `-` is file-level, so we
+        // exclude every chunk of a matched note, not just the matching chunk.
+        // Folded into `mask`, it costs nothing downstream and covers every
+        // consumer (ranked path, filter-only browse, direct-match pins).
+        if (filters?.exclude && filters.exclude.length > 0) {
+            // Negation matches on body text, but the frame is metadata-only — so
+            // fetch the corpus bodies on demand. Paid ONLY on a `-term` query.
+            const bodyMap = await this.store.getBodiesMap(frame.orderedIds);
+            const excludedNotes = excludedNotePaths(frame.orderedChunks, filters.exclude, id => bodyMap.get(id));
+            if (excludedNotes.size > 0) {
+                if (!mask) mask = new Array<boolean>(frame.orderedChunks.length).fill(true);
+                for (let i = 0; i < frame.orderedChunks.length; i++) {
+                    if (mask[i] && excludedNotes.has(frame.orderedChunks[i].note_path ?? '')) {
+                        mask[i] = false;
+                    }
+                }
+            }
+        }
+        return mask;
+    }
+
+    // The one public query entry (search modal, seeker:search CLI, open-top-result).
+    // Direct-match pins (direct-match.ts) lead, then the hybrid results minus the
+    // pinned notes, capped at topK. No rule hit → exactly hybridSearch's result.
+    // The log entry describes the hybrid search only.
+    async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
+        const hybrid = await this.hybridSearch(query, topK, recencyOverride);
+        const pinned = await this.directMatchResults(query, hybrid.results);
+        if (pinned.length === 0) return hybrid;
+        return { results: mergePinnedResults(pinned, hybrid.results, topK), entry: hybrid.entry };
+    }
+
+    // Notes pinned by the user's direct-match rules for this query, marked with
+    // `directMatch`. Matches query WORDS of the operator-free text against the
+    // frame's indexed frontmatter (chunk metadata.properties) — no index change.
+    // Respects the query's filters (querySelectionMask, incl. `-term`). A note the
+    // hybrid search also returned reuses that row (its best chunk + snippet);
+    // otherwise its first chunk is hydrated with honest zero scores.
+    private async directMatchResults(query: string, hybridResults: readonly ScoredChunk[]): Promise<ScoredChunk[]> {
+        const rules = compileDirectMatchRules(this.settings.directMatchRules);
+        if (rules.length === 0) return [];
+        const filterCtx = this.buildFilterContext();
+        const { cleanedQuery, filters } = parseQuery(query, filterCtx);
+        const keys = directMatchKeys(cleanedQuery, rules);
+        if (keys.length === 0) return [];
+        const frame = await this.ensureFrame();
+        if (!frame) return [];
+
+        const mask = await this.querySelectionMask(frame, filters, filterCtx);
+        const rows = selectDirectMatchRows(frame.orderedChunks, keys, row => !mask || mask[row]);
+        const hybridByPath = new Map(hybridResults.map(r => [r.note_path, r]));
+        const pinned: ScoredChunk[] = [];
+        const toHydrate: ScoredChunk[] = [];
+        for (const { row, key } of rows) {
+            const chunk = frame.orderedChunks[row];
+            const ranked = hybridByPath.get(chunk.note_path);
+            if (ranked) {
+                pinned.push({ ...ranked, directMatch: key });
+                continue;
+            }
+            const fresh: ScoredChunk = { ...unscoredResult(chunk), directMatch: key };
+            pinned.push(fresh);
+            toHydrate.push(fresh);
+        }
+        await this.hydrateBodies(toHydrate);
+        for (const r of toHydrate) r.snippet = makeSnippet(r.content, [], RESULT_SNIPPET_MAX_CHARS);
+        return pinned;
+    }
+
     // Search path (two-stage, v7+):
     //
     //   S0  resident frame (corpus + binary index, cached by dataGeneration —
@@ -3957,7 +4046,7 @@ export class SearchOrchestrator {
     // (2026-07-02 review). Passing the override as a call-local argument
     // instead makes overlapping searches independent by construction — no
     // shared mutable state, so nothing to race or leak.
-    async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
+    private async hybridSearch(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const t0 = performance.now();
         const searchId = `${Date.now()}-${query.slice(0, 20)}`;
 
@@ -4023,38 +4112,7 @@ export class SearchOrchestrator {
         // shrinking orderedChunks — that keeps the BM25 + binary indexes
         // (built over the full corpus) cache-valid across filtered queries.
         // null filters → undefined mask → byte-identical to a no-filter build.
-        const matcher = filters ? compileMatcher(filters, filterCtx) : null;
-        // buildSelectionMask folds frame liveness (validRows) AND the inline
-        // filter into one mask, so a single downstream `mask` carries BOTH to
-        // every consumer: the binary scan, the bm25/recency selection arms, the
-        // filter-only browse loop, and the negation AND below. Tombstoned rows
-        // (incremental deletes awaiting compaction) are excluded everywhere —
-        // including the browse path, whose `!mask ||` short-circuit would
-        // otherwise admit holes. undefined only when fully-live AND unfiltered
-        // (the byte-identical no-filter fast path).
-        let mask = buildSelectionMask(orderedChunks, frame.validRows, frame.tombstoneCount, matcher);
-
-        // Note-level negation (`-term`). compileMatcher is metadata-only and a
-        // per-chunk predicate, so it can't express "drop the whole note if any
-        // chunk contains X" — we resolve that here over the full corpus and AND
-        // it into the same selection mask. Obsidian's `-` is file-level, so we
-        // exclude every chunk of a matched note, not just the matching chunk.
-        // Folded into `mask`, it costs nothing downstream and covers both the
-        // main path and the filter-only fast path below.
-        if (filters?.exclude && filters.exclude.length > 0) {
-            // Negation matches on body text, but the frame is metadata-only — so
-            // fetch the corpus bodies on demand. Paid ONLY on a `-term` query.
-            const bodyMap = await this.store.getBodiesMap(orderedIds);
-            const excludedNotes = excludedNotePaths(orderedChunks, filters.exclude, id => bodyMap.get(id));
-            if (excludedNotes.size > 0) {
-                if (!mask) mask = new Array<boolean>(orderedChunks.length).fill(true);
-                for (let i = 0; i < orderedChunks.length; i++) {
-                    if (mask[i] && excludedNotes.has(orderedChunks[i].note_path ?? '')) {
-                        mask[i] = false;
-                    }
-                }
-            }
-        }
+        const mask = await this.querySelectionMask(frame, filters, filterCtx);
 
         // ---- Filter-only fast path ------------------------------------
         // The query was nothing but operators (e.g. "#meetings", "path:X/*").
@@ -4079,16 +4137,11 @@ export class SearchOrchestrator {
             for (const c of browsed) {
                 if (seenPaths.has(c.note_path)) continue;
                 seenPaths.add(c.note_path);
-                results.push({
-                    ...c,
-                    content: '',   // frame-lite: hydrated below from chunk_body
-                    score: 0,
-                    ranking_signals: { dense: 0, bm25: 0, hybrid: 0, recency: 0, title_boost: 0, denseRaw: 0 },
-                });
+                results.push(unscoredResult(c));
                 if (results.length >= topK) break;
             }
             await this.hydrateBodies(results);
-            for (const r of results) r.snippet = makeSnippet(r.content, [], 200);
+            for (const r of results) r.snippet = makeSnippet(r.content, [], RESULT_SNIPPET_MAX_CHARS);
             const entry = this.emptySearchEntry(query, cleanedQuery, filters, topK, searchId, idbReadMs, performance.now() - t0);
             entry.totalChunks = orderedChunks.length;
             entry.candidateUnionSize = matchedChunks.length;
@@ -4373,7 +4426,7 @@ export class SearchOrchestrator {
         // weight inside buildPassageTerms, never a throw).
         const passageTerms = buildPassageTerms(
             cleanedQuery, t => this.bm25Cache?.termDocFraction(t) ?? 0);
-        for (const r of results) r.snippet = makeSnippet(r.content, passageTerms, 200);
+        for (const r of results) r.snippet = makeSnippet(r.content, passageTerms, RESULT_SNIPPET_MAX_CHARS);
         const snippetMs = performance.now() - snippetStart;
 
         // ---- Telemetry ---------------------------------------------------
@@ -5402,6 +5455,17 @@ export function tombstoneFrameRows(frame: ResidentFrame, rows: number[]): void {
             frame.tombstoneCount++;
         }
     }
+}
+
+// A result row nothing scored (filter-only browse, direct-match pin): honest zero
+// scores; content stays '' (frame-lite) until hydrateBodies fills it.
+function unscoredResult(chunk: ChunkMeta): ScoredChunk {
+    return {
+        ...chunk,
+        content: '',
+        score: 0,
+        ranking_signals: { dense: 0, bm25: 0, hybrid: 0, recency: 0, title_boost: 0, denseRaw: 0 },
+    };
 }
 
 // Per-row selection mask = live rows (validRows) AND the optional inline-filter

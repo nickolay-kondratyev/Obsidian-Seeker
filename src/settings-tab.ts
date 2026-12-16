@@ -20,6 +20,7 @@ import type SeekerPlugin from './main';
 import type { IndexStats, ModelStatus, OcrStats } from './main';
 import type { AltOpenLocation, SidecarIndexLocation, ModelOverride, Pooling, Dtype } from './types';
 import { DEFAULT_ARCHIVE_FOLDER_NAME, DEFAULT_SETTINGS, MATCH_STRENGTH_MIN_NOTES } from './types';
+import { directMatchRuleError, type DirectMatchRule } from './direct-match';
 import {
     getBackendOverride, setBackendOverride, isWebgpuDemoted, clearWebgpuDemoted, getResolvedBackend, isMobilePlatform,
     type BackendChoice,
@@ -233,6 +234,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         this.renderBackendLine(containerEl);
         this.renderIndex(containerEl);
         this.renderRelevance(containerEl);
+        this.renderDirectMatches(containerEl);
         this.renderDisplay(containerEl);
         this.renderModel(containerEl);
         this.renderReset(containerEl);
@@ -844,6 +846,59 @@ export class SeekerSettingTab extends PluginSettingTab {
                 this.rerender(); // re-bold the pipeline "title" sub-label
             })();
         });
+    }
+
+    // ---- Direct matches ------------------------------------------------------------
+    // One row per rule (direct-match.ts): pattern + property side by side, remove at
+    // the end, plain-language error under the row. Saved per keystroke WITHOUT a
+    // re-render (it would steal focus), so the error line updates in place. Every
+    // write replaces the rules array (settings must never mutate it: DEFAULT_SETTINGS
+    // holds a frozen one). Invalid rules are saved as typed and skipped by search.
+    private renderDirectMatches(containerEl: HTMLElement): void {
+        new Setting(containerEl).setName('Direct matches').setHeading();
+        containerEl.createDiv({
+            cls: 'setting-item-description seeker-direct-intro',
+            text: 'When a word in your search matches a rule’s pattern, notes whose property equals that word are shown first. Example: searching tid_abc123_e shows the note with "id: tid_abc123_e" at the top.',
+        });
+
+        this.s.directMatchRules.forEach((rule, index) => {
+            // The name labels the two inputs: once filled, their placeholders are gone.
+            const row = new Setting(containerEl).setClass('seeker-direct-rule').setName('Pattern → property');
+            const error = row.descEl.createDiv({ cls: 'seeker-direct-rule-error' });
+            // A just-added blank rule shows no error yet: nothing typed, nothing wrong.
+            const showError = (r: DirectMatchRule) => {
+                const blank = r.pattern === '' && r.field === '';
+                error.setText(blank ? '' : directMatchRuleError(r) ?? '');
+            };
+            const update = async (patch: Partial<DirectMatchRule>) => {
+                const next = { ...this.s.directMatchRules[index], ...patch };
+                this.s.directMatchRules = this.s.directMatchRules.map((r, i) => (i === index ? next : r));
+                showError(next);
+                await this.save();
+            };
+            row.addText(t => {
+                t.setPlaceholder('Pattern, e.g. ^tid_.*_e$').setValue(rule.pattern).onChange(v => update({ pattern: v }));
+                t.inputEl.setAttr('aria-label', 'Search word pattern (regular expression)');
+            });
+            row.addText(t => {
+                t.setPlaceholder('Property, e.g. id').setValue(rule.field).onChange(v => update({ field: v }));
+                t.inputEl.setAttr('aria-label', 'Property name');
+            });
+            row.addExtraButton(b => b.setIcon('trash-2').setTooltip('Remove this rule').onClick(async () => {
+                this.s.directMatchRules = this.s.directMatchRules.filter((_, i) => i !== index);
+                await this.save();
+                this.rerender();
+            }));
+            showError(rule);
+        });
+
+        new Setting(containerEl)
+            .setDesc(this.s.directMatchRules.length === 0 ? 'No rules. Search shows ranked results only.' : '')
+            .addButton(b => b.setButtonText('Add rule').onClick(async () => {
+                this.s.directMatchRules = [...this.s.directMatchRules, { pattern: '', field: '' }];
+                await this.save();
+                this.rerender();
+            }));
     }
 
     // ---- Display -------------------------------------------------------------------

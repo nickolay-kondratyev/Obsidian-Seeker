@@ -947,6 +947,50 @@ test("e6d. similar notes panel: the note list hides from the popover or by dragg
 	}
 });
 
+// Direct-match rules (`src/direct-match.ts`): the plugin's DEFAULT rule
+// (`^tid_.*_e$` → `id`, seeded because the e2e vault has no data.json) pins the
+// note whose frontmatter `id` equals the typed word above every ranked result,
+// even above a note that repeats the id in its title and body.
+const DIRECT_MATCH_ID = "tid_e2edirectmatch_e";
+const DIRECT_MATCH_NOTE_PATH = "e2e-direct-match-target.md";
+const DIRECT_MATCH_LOUD_NOTE_PATH = "e2e-direct-match-mentions.md";
+
+test("e7. direct match: typing a note's frontmatter id lists that note first; the settings tab shows the default rule", async ({}, testInfo) => {
+	// GIVEN a note with the id in frontmatter only, and a note that repeats it in its text
+	await createAndIndexNote(DIRECT_MATCH_NOTE_PATH, `---\nid: ${DIRECT_MATCH_ID}\n---\nQuarterly planning notes for the garden project.\n`);
+	await createAndIndexNote(
+		DIRECT_MATCH_LOUD_NOTE_PATH,
+		`# ${DIRECT_MATCH_ID}\n\n${DIRECT_MATCH_ID} ${DIRECT_MATCH_ID} is mentioned here many times: ${DIRECT_MATCH_ID}.\n`,
+	);
+	// WHEN the id is typed into the modal
+	await openModal();
+	try {
+		await page.keyboard.type(DIRECT_MATCH_ID);
+		// THEN the note whose id equals it is the first row
+		await expect.poll(async () => (await waitForResults())[0], { timeout: RESULTS_TIMEOUT_MS }).toBe(titleOf(DIRECT_MATCH_NOTE_PATH));
+	} finally {
+		await closeModal();
+	}
+
+	// AND the settings tab lists the default rule (screenshot kept for a visual check)
+	await page.evaluate((pluginId) => {
+		const app = (window as unknown as { app: any }).app;
+		app.setting.open();
+		app.setting.openTabById(pluginId);
+	}, PLUGIN_ID);
+	try {
+		// The tab re-renders once (detaching every row) when its async index stats land;
+		// wait for the stats metrics so the rows below are the final ones.
+		await expect(page.locator(".seeker-settings .seeker-status-metric").first()).toBeVisible();
+		const ruleRow = page.locator(".seeker-direct-rule").first();
+		await expect(ruleRow.locator("input").first()).toHaveValue("^tid_.*_e$");
+		await ruleRow.scrollIntoViewIfNeeded();
+		await page.screenshot({ path: testInfo.outputPath("settings-direct-matches.png") });
+	} finally {
+		await page.evaluate(() => (window as unknown as { app: any }).app.setting.close());
+	}
+});
+
 test("f. deleting a note removes it from the index", async () => {
 	const queuedOnCreate = await createAndIndexNote(
 		REMOVAL_NOTE_PATH,

@@ -7,6 +7,7 @@ import { DEFAULT_CLUSTER_GRAPH_OPTIONS, completeClusterGraphOptions, type Cluste
 import { DEFAULT_LIST_WIDTH_PX, listWidthFromPersisted } from './result-map-divider';
 import { DEFAULT_SIMILARITY_MODE, isSimilarityMode, type SimilarityMode } from './similar-notes';
 import { DEFAULT_LIST_SHARE, listShareFromPersisted } from './similar-notes-split';
+import { DEFAULT_DIRECT_MATCH_RULES, directMatchRulesFromPersisted, type DirectMatchKey, type DirectMatchRule } from './direct-match';
 
 export type Device = 'webgpu' | 'wasm';
 export type RequestedDevice = Device | 'auto';
@@ -676,6 +677,15 @@ export interface SeekerSettings {
     // it. Repaired by settingsFromPersisted (listShareFromPersisted).
     similarNotesListShare: number;
 
+    // Direct-match rules (direct-match.ts): a query word matching a rule's regex
+    // pins every note whose frontmatter property equals the matched text above the
+    // hybrid results. Edited in the settings tab's "Direct matches" section. Absent
+    // in data.json → seeded with DEFAULT_DIRECT_MATCH_RULES; a saved empty list
+    // stays empty (directMatchRulesFromPersisted). Invalid rules are kept (the
+    // user's input survives) and skipped at search time. Readonly: replace the
+    // array on change, never mutate it (DEFAULT_SETTINGS holds a frozen one).
+    directMatchRules: readonly DirectMatchRule[];
+
     // NOTE: the compute backend (WebGPU vs WASM) is deliberately NOT a setting.
     // It is a property of the DEVICE, not the vault, and data.json syncs across
     // devices (iCloud / Obsidian Sync) — a toggle here would be shared, so the
@@ -805,6 +815,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     similarNotesGraphTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the panel's own copy of the map knobs. New nested key, no migration: completed field by field
     similarNotesListCollapsed: false, // the panel's note list shows under the graph. New key, no migration: settingsFromPersisted repairs it
     similarNotesListShare: DEFAULT_LIST_SHARE, // graph and list split the panel evenly. New key, no migration: settingsFromPersisted repairs it
+    directMatchRules: DEFAULT_DIRECT_MATCH_RULES, // `^tid_.*_e$` → `id`. New key, no migration: settingsFromPersisted seeds it only when absent
     sidecarEnabled: true,      // ON (hidden) per the 2026-06-19 ratification; vault-file index persistence for iOS-eviction survival + cross-device sync; only Index location stays user-facing; seeds on next reindex — see field comment
     sidecarIndexLocation: 'config', // hidden literal '.obsidian/plugins/seeker/index'; 'visible' = vault-root 'Seeker Index/' for split-config Obsidian Sync; see field comment
     settingsRev: 12,           // current schema rev; bump alongside a migration in main.ts onload (rev 12 = 2026-10-30 Recency ranking ON by default)
@@ -937,6 +948,7 @@ export function settingsFromPersisted(raw: Partial<SeekerSettings>): SeekerSetti
     settings.similarNotesMode = isSimilarityMode(raw.similarNotesMode) ? raw.similarNotesMode : DEFAULT_SIMILARITY_MODE;
     settings.similarNotesListCollapsed = raw.similarNotesListCollapsed === true;
     settings.similarNotesListShare = listShareFromPersisted(raw.similarNotesListShare);
+    settings.directMatchRules = directMatchRulesFromPersisted(raw.directMatchRules);
     // A hand-edited non-string would crash the indexer's path check (.trim()).
     settings.archiveFolderName = typeof raw.archiveFolderName === 'string' ? raw.archiveFolderName : DEFAULT_ARCHIVE_FOLDER_NAME;
     return settings;
@@ -971,6 +983,10 @@ export interface ScoredChunk extends Chunk {
         confidence?: number;
     };
     snippet?: string;
+    // Present ONLY on a result pinned by a direct-match rule (direct-match.ts,
+    // SearchOrchestrator.search): the property lookup it satisfied. Absent = a
+    // regular ranked/browsed result. The marker a "direct match" row style keys on.
+    directMatch?: DirectMatchKey;
 }
 
 // ---- heap + memory ----

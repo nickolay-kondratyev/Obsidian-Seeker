@@ -466,3 +466,18 @@ describe('settingsFromPersisted — similar-notes panel settings backfill', () =
         expect(settingsFromPersisted({ ...persistedBeforePanel(), similarNotesListShare: 1.5 }).similarNotesListShare).toBe(DEFAULT_LIST_SHARE);
     });
 });
+
+describe('settingsFromPersisted — directMatchRules', () => {
+    it('GIVEN a data.json without the key THEN seeds the default rule', () => {
+        expect(settingsFromPersisted({}).directMatchRules).toEqual([{ pattern: '^tid_.*_e$', field: 'id' }]);
+    });
+
+    it('GIVEN the user saved an empty list THEN the default stays removed after reload', () => {
+        expect(settingsFromPersisted({ directMatchRules: [] }).directMatchRules).toEqual([]);
+    });
+
+    it('GIVEN user rules THEN keeps them as saved', () => {
+        const rules = [{ pattern: '^JIRA-\\d+$', field: 'ticket' }];
+        expect(settingsFromPersisted({ directMatchRules: rules }).directMatchRules).toEqual(rules);
+    });
+});

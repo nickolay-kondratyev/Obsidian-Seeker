@@ -1871,3 +1871,15 @@
         transition: none;
     }
 }
+
+/* Settings → Direct matches: the rule's plain-language error sits under its two
+   inputs, in the error colour; empty (no height) when the rule is valid. */
+.seeker-settings .seeker-direct-intro {
+    margin-bottom: var(--size-4-2);
+}
+.seeker-settings .seeker-direct-rule-error {
+    color: var(--text-error);
+}
+.seeker-settings .seeker-direct-rule-error:empty {
+    display: none;
+}

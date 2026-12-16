@@ -85,6 +85,11 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   taller and saves `similarNotesListCollapsed`; dragging the graph/list divider to
   the panel's bottom hides it too (the checkbox follows), dragging it back up shows
   it, and a double-click resets the default split.
+- **e7.** Direct match (`src/direct-match.ts`): with the default rule
+  (`^tid_.*_e$` → `id`), typing a note's frontmatter `id` lists that note first,
+  above a note that repeats the id in its title and body. Then the settings tab
+  shows the default rule row (after the stats-driven re-render) and saves
+  `settings-direct-matches.png` for a visual check.
 
 Removal-from-index tests (drive Seeker's REAL incremental path — a vault
 create/delete/modify fires the plugin's own vault-event handlers, which enqueue
