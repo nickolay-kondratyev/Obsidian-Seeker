@@ -1988,3 +1988,51 @@
     color: var(--text-muted);
     margin-left: var(--size-4-2);
 }
+
+/* Custom search commands manager modal (custom-search-commands-modal.ts):
+   name + query inputs on one flex row, delete icon at the end, the plain-language
+   error under the row, and Add / Save / Cancel controls. */
+.seeker-custom-modal.modal {
+    width: min(680px, 92vw);
+}
+.seeker-custom-modal .seeker-custom-desc {
+    margin: 0 0 var(--size-4-4);
+    color: var(--text-muted);
+}
+.seeker-custom-modal .seeker-custom-rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--size-4-3);
+}
+.seeker-custom-modal .seeker-custom-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--size-4-2);
+}
+.seeker-custom-modal .seeker-custom-row input {
+    flex: 1 1 180px;
+    min-width: 0;
+}
+.seeker-custom-modal .seeker-custom-row-error {
+    flex-basis: 100%;
+    order: 10;
+    color: var(--text-error);
+    font-size: var(--font-ui-small);
+}
+.seeker-custom-modal .seeker-custom-row-error:empty {
+    display: none;
+}
+.seeker-custom-modal .seeker-custom-empty {
+    color: var(--text-muted);
+    font-style: italic;
+}
+.seeker-custom-modal .seeker-custom-add {
+    margin-top: var(--size-4-4);
+}
+.seeker-custom-modal .seeker-custom-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--size-4-2);
+    margin-top: var(--size-4-4);
+}

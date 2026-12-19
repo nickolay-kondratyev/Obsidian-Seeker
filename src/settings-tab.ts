@@ -5,7 +5,7 @@
 // surface. Section order is intentional — Index leads (the one operational concern),
 // relevance recedes behind a disclosure fronted by a teaching pipeline diagram, and
 // the model/compute story gets a home. Section IA, top→bottom:
-//   Index → Relevance → Display → Model & performance → Reset → About
+//   Index → Relevance → Display → Commands → Model & performance → Reset → About
 //
 // Built native: Obsidian `Setting` rows + a few custom DOM helpers (segmented control,
 // status card, pipeline diagram, progress row), all styled from theme CSS variables in
@@ -236,6 +236,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         this.renderRelevance(containerEl);
         this.renderDirectMatches(containerEl);
         this.renderDisplay(containerEl);
+        this.renderCommands(containerEl);
         this.renderModel(containerEl);
         this.renderReset(containerEl);
         this.renderAbout(containerEl);
@@ -965,6 +966,17 @@ export class SeekerSettingTab extends PluginSettingTab {
         });
     }
 
+    // ---- Commands ------------------------------------------------------------------
+    // The manager is a modal shared with the palette command; the tab only links
+    // to it (custom-search-commands-modal.ts owns the add/edit/delete UI).
+    private renderCommands(containerEl: HTMLElement): void {
+        new Setting(containerEl).setName('Commands').setHeading();
+        new Setting(containerEl)
+            .setName('Custom search commands')
+            .setDesc('Add commands that open Search with a saved query or filter, like tag:#project. Each one appears in the command palette as Search: <name>.')
+            .addButton(b => b.setButtonText('Manage commands').onClick(() => this.plugin.openCustomSearchCommandsModal()));
+    }
+
     // ---- Model & performance -------------------------------------------------------
     private renderModel(containerEl: HTMLElement): void {
         new Setting(containerEl).setName('Model & performance').setHeading();
@@ -1386,6 +1398,7 @@ export class SeekerSettingTab extends PluginSettingTab {
                     const modelOverride = this.s.modelOverride;
                     Object.assign(this.s, DEFAULT_SETTINGS);
                     if (modelOverride) this.s.modelOverride = modelOverride;
+                    this.plugin.registerCustomSearchCommands();
                     await this.save();
                     this.resetConfirm = false;
                     new Notice('Seeker: settings restored to defaults. Your index was not rebuilt.', 6000);

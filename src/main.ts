@@ -5,6 +5,10 @@
 //                                        filter for the active file's folder
 //   3. seeker:search-opened-today      — same modal, prefilled with `opened-after:0d`
 //   4. seeker:search-opened-last-7-days — same modal, prefilled with `opened-after:7d`
+//   5. seeker:custom-searches          — open the manager for user-defined
+//                                        `Search: <name>` commands (each saved
+//                                        one registers as its own palette command
+//                                        prefilled with its query)
 //
 // Plus a headless CLI query handler (registerCliHandler), exposed only when the
 // obsidian-cli bridge is present: `obsidian seeker:search query="..."`. Unlike the
@@ -38,6 +42,8 @@ import { SearchOrchestrator, driftRecoveryDecision, type RecencyOverride } from 
 import type { IndexProgressListener } from './index-progress';
 import { SeekerSearchModal, TITLE_NAV_COVERAGE_MIN, titleNavCoverage, type IndexBanner } from './search-modal';
 import { folderScopeQuery, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
+import { customSearchCommandBindings } from './custom-search-commands';
+import { CustomSearchCommandsModal } from './custom-search-commands-modal';
 import { SimilarNotesView, SIMILAR_NOTES_VIEW_TYPE } from './similar-notes-view';
 import {
     buildNoteLink,
@@ -228,6 +234,10 @@ export default class SeekerPlugin extends Plugin {
     // Recent searches (see recents.ts) — per-device localStorage, same
     // manifest-id + vault scoping as forensics. Null only during early onload.
     private recents: RecentSearches | null = null;
+    // Palette ids of the currently registered custom search commands, so a save
+    // can remove the old set before adding the new one (renames/deletes leave no
+    // stale palette entries).
+    private customSearchCommandIds: string[] = [];
     // Last-opened times (open-history.ts). Created in onload once the sidecar
     // dir resolves; this plugin instance owns its events and background flush.
     private openHistory: OpenHistoryStore | null = null;
@@ -601,6 +611,17 @@ export default class SeekerPlugin extends Plugin {
             callback: () => this.openSearchModal(OPENED_LAST_7_DAYS_QUERY),
         });
 
+        // User-defined search commands (custom-search-commands.ts): the manager
+        // opens from the palette or Settings → Commands, and every saved entry
+        // registers as its own `Search: <name>` palette command pre-filling the
+        // search modal with its query. Re-registered whenever the manager saves.
+        this.addCommand({
+            id: 'custom-searches',
+            name: 'Custom search commands',
+            callback: () => this.openCustomSearchCommandsModal(),
+        });
+        this.registerCustomSearchCommands();
+
         // The similar-notes side panel (similar-notes-view.ts): the plugin's one
         // registered view. Obsidian detaches its leaves on plugin unload.
         this.registerView(SIMILAR_NOTES_VIEW_TYPE, leaf => new SimilarNotesView(leaf, {
@@ -644,8 +665,9 @@ export default class SeekerPlugin extends Plugin {
         // palette match), so it lives in Settings → Seek → Index behind a confirm;
         // the logging report is a Settings button (openLoggingReport). Sidecar
         // reconcile/rebuild are automatic. Search (whole vault / current folder /
-        // opened today / opened in last 7 days) and Open similar notes are the only
-        // commands Seeker adds.
+        // opened today / opened in last 7 days / custom searches) and Open similar
+        // notes are the only commands Seeker adds; each user-defined custom search
+        // command is registered dynamically.
 
         // ---- Headless CLI query handler --------------------------------
         // `obsidian seeker:search query="..." [limit=N] [verbose]`.
@@ -1905,6 +1927,45 @@ export default class SeekerPlugin extends Plugin {
         if (!leaf) return;
         if (!existing) await leaf.setViewState({ type: SIMILAR_NOTES_VIEW_TYPE, active: true });
         await ws.revealLeaf(leaf);
+    }
+
+    // ---- Custom search commands ---------------------------------------------
+    // The manager modal (palette command + Settings → Commands) edits the saved
+    // list; saving swaps the palette registrations and persists settings.
+    // Re-registering removes the tracked ids first so renamed/deleted commands
+    // leave no stale palette entries (Plugin.removeCommand is public since 1.7.2;
+    // minAppVersion is 1.12.7). Invalid entries are skipped, never thrown.
+    openCustomSearchCommandsModal(): void {
+        new CustomSearchCommandsModal(
+            this.app,
+            this.settings.customSearchCommands,
+            async (commands) => {
+                const previous = this.settings.customSearchCommands;
+                this.settings.customSearchCommands = commands;
+                try {
+                    await this.saveSettings();
+                } catch (e) {
+                    // Persist failed: leave the in-memory settings (and palette)
+                    // as they were so Cancel really discards the edit.
+                    this.settings.customSearchCommands = previous;
+                    throw e;
+                }
+                this.registerCustomSearchCommands();
+            },
+        ).open();
+    }
+
+    registerCustomSearchCommands(): void {
+        for (const id of this.customSearchCommandIds) this.removeCommand(id);
+        this.customSearchCommandIds = [];
+        for (const binding of customSearchCommandBindings(this.settings.customSearchCommands)) {
+            this.addCommand({
+                id: binding.commandId,
+                name: binding.name,
+                callback: () => this.openSearchModal(binding.query),
+            });
+            this.customSearchCommandIds.push(binding.commandId);
+        }
     }
 
     private openSearchModal(initialQuery = ''): void {

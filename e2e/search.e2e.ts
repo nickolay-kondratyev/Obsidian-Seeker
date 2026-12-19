@@ -65,6 +65,14 @@ const SEEKER_DOM = {
 	similarTuneButton: ".seeker-similar-view .seeker-map-tune",
 	similarShowList: '.seeker-similar-view .seeker-map-tuning input[data-option="showList"]',
 	similarDivider: ".seeker-similar-view .seeker-similar-divider",
+	/** `src/custom-search-commands-modal.ts`: manager modal, rows, inputs and buttons. */
+	customModal: ".seeker-custom-modal",
+	customRow: ".seeker-custom-row",
+	customName: ".seeker-custom-name",
+	customQuery: ".seeker-custom-query",
+	customAdd: ".seeker-custom-add",
+	customRemove: ".seeker-custom-remove",
+	customSave: ".seeker-custom-modal .mod-cta",
 } as const;
 
 const SEARCH_COMMAND_ID = `${PLUGIN_ID}:search`;
@@ -351,6 +359,85 @@ test("e1c. filter menu: clicking the search icon and picking \"Folder notes only
 	} finally {
 		await closeModal();
 	}
+});
+
+const CUSTOM_SEARCHES_COMMAND_ID = `${PLUGIN_ID}:custom-searches`;
+const CUSTOM_SEARCH_COMMAND_NAME = "E2e custom";
+const CUSTOM_SEARCH_COMMAND_ID = `${PLUGIN_ID}:custom-search-e2e-custom`;
+const CUSTOM_SEARCH_QUERY = `${FOLDER_NOTE_TOKEN} is:folder-note`;
+
+test("e1e. custom search commands: the manager adds and deletes a palette command that opens Search pre-filled", async ({}, testInfo) => {
+	const folderNoteTitle = titleOf(FOLDER_NOTE_NOTES.folderNote);
+	const siblingTitle = titleOf(FOLDER_NOTE_NOTES.sibling);
+	// GIVEN the manager is opened from its palette command
+	await harness.runCommand(CUSTOM_SEARCHES_COMMAND_ID);
+	const modal = page.locator(SEEKER_DOM.customModal);
+	await expect(modal).toBeVisible();
+	// WHEN the user adds a named command with a query/filter and saves
+	await page.locator(SEEKER_DOM.customAdd).click();
+	const row = page.locator(SEEKER_DOM.customRow).first();
+	await row.locator(SEEKER_DOM.customName).fill(CUSTOM_SEARCH_COMMAND_NAME);
+	await row.locator(SEEKER_DOM.customQuery).fill(CUSTOM_SEARCH_QUERY);
+	await page.screenshot({ path: testInfo.outputPath("custom-search-manager.png") });
+	await page.locator(SEEKER_DOM.customSave).click();
+	await expect(modal).toBeHidden();
+	// THEN it is registered in the palette and persisted in settings
+	await expect
+		.poll(() =>
+			page.evaluate(
+				({ id, expectedName }) => {
+					const app = (window as unknown as { app: any }).app;
+					return app.commands.commands[id]?.name?.endsWith(expectedName) ?? false;
+				},
+				{ id: CUSTOM_SEARCH_COMMAND_ID, expectedName: `Search: ${CUSTOM_SEARCH_COMMAND_NAME}` },
+			),
+		)
+		.toBe(true);
+	await expect
+		.poll(() =>
+			page.evaluate((pluginId) => {
+				const app = (window as unknown as { app: any }).app;
+				return app.plugins.plugins[pluginId]?.settings?.customSearchCommands ?? null;
+			}, PLUGIN_ID),
+		)
+		.toEqual([{ id: "e2e-custom", name: CUSTOM_SEARCH_COMMAND_NAME, query: CUSTOM_SEARCH_QUERY }]);
+	// AND running the custom command opens Search pre-filled and filtered by its query
+	await harness.runCommand(CUSTOM_SEARCH_COMMAND_ID);
+	await expect(page.locator(SEEKER_DOM.modal)).toBeVisible();
+	try {
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText(new RegExp(`${FOLDER_NOTE_TOKEN}.*is:folder-note`));
+		await expectResultsToShow([folderNoteTitle], [siblingTitle]);
+	} finally {
+		// The pre-filled query leaves the suggestion menu open, so the first Escape
+		// only dismisses it; the second closes the modal.
+		await page.keyboard.press("Escape");
+		await page.keyboard.press("Escape");
+		await expect(page.locator(SEEKER_DOM.modal)).toBeHidden();
+	}
+	// WHEN the user deletes the row and saves
+	await harness.runCommand(CUSTOM_SEARCHES_COMMAND_ID);
+	await expect(modal).toBeVisible();
+	await expect(page.locator(SEEKER_DOM.customName)).toHaveValue(CUSTOM_SEARCH_COMMAND_NAME);
+	await page.locator(SEEKER_DOM.customRemove).click();
+	await page.locator(SEEKER_DOM.customSave).click();
+	await expect(modal).toBeHidden();
+	// THEN the palette command is gone and settings are empty
+	await expect
+		.poll(() =>
+			page.evaluate((id) => {
+				const app = (window as unknown as { app: any }).app;
+				return app.commands.commands[id] ?? null;
+			}, CUSTOM_SEARCH_COMMAND_ID),
+		)
+		.toBeNull();
+	await expect
+		.poll(() =>
+			page.evaluate((pluginId) => {
+				const app = (window as unknown as { app: any }).app;
+				return app.plugins.plugins[pluginId]?.settings?.customSearchCommands ?? null;
+			}, PLUGIN_ID),
+		)
+		.toEqual([]);
 });
 
 /** ISO 8601 with seconds and a numeric UTC offset, e.g. `2026-12-15T09:41:03+01:00` (`src/local-iso-time.ts`). */
