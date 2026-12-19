@@ -28,7 +28,7 @@ const SEEKER_DOM = {
 	noIndexTitle: "Your vault isn’t indexed yet", // curly apostrophe (U+2019), as rendered
 	resultRow: ".seeker-result:not(.seeker-skeleton)",
 	resultTitle: ".seeker-result-title",
-	/** `src/search-modal.ts` applyRowDirectMatch: the "Direct match · <property> = <value>" badge (hidden on ranked rows). */
+	/** `src/search-modal.ts` applyRowBadge: the "Direct match · <property> = <value>" / "Mentions <id>" badge (hidden on ranked rows). */
 	resultDirectBadge: ".seeker-result-direct",
 	/** `src/search-modal.ts` applyRowDates: a row's Modified / Created lines (tooltip = ISO 8601), in that order. */
 	resultDateLine: ".seeker-result-dates .seeker-result-date",

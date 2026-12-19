@@ -8,6 +8,7 @@ function result(note_path: string, score: number, extra: Partial<ScoredChunk> = 
 }
 
 const PINNED = result('Ticket.md', 0, { directMatch: { field: 'id', value: 'tid_abc_e' } });
+const MENTION = result('Mention.md', 0, { mention: 'tid_abc_e' });
 const RANKED = result('Other.md', 0.4321);
 
 describe('cliSearchText', () => {
@@ -25,19 +26,31 @@ describe('cliSearchText', () => {
         expect(lines.find(l => l.endsWith('Other.md'))).toBe(' 2  0.432  Other.md');
     });
 
+    it('GIVEN a mention row THEN its score column is a dash and a label line names the id', () => {
+        const mentionLines = cliSearchText([MENTION], 'tid_abc_e').split('\n');
+        expect(mentionLines[2]).toBe(' 1    -    Mention.md');
+        expect(mentionLines[3]).toBe('           Mentions tid_abc_e');
+    });
+
     it('GIVEN no results THEN says so', () => {
         expect(cliSearchText([], 'x')).toBe('Seeker · "x" · no results');
     });
 });
 
 describe('cliSearchJson', () => {
-    const rows = JSON.parse(cliSearchJson([PINNED, RANKED], 'tid_abc_e')).results;
+    const rows = JSON.parse(cliSearchJson([PINNED, MENTION, RANKED], 'tid_abc_e')).results;
 
     it('GIVEN a direct-match row THEN it carries directMatch with the property and value', () => {
         expect(rows[0].directMatch).toEqual({ property: 'id', value: 'tid_abc_e' });
     });
 
-    it('GIVEN a ranked row THEN it has no directMatch key', () => {
+    it('GIVEN a mention row THEN it carries the mentioned id and no directMatch', () => {
+        expect(rows[1].mention).toBe('tid_abc_e');
         expect('directMatch' in rows[1]).toBe(false);
+    });
+
+    it('GIVEN a ranked row THEN it has no directMatch or mention key', () => {
+        expect('directMatch' in rows[2]).toBe(false);
+        expect('mention' in rows[2]).toBe(false);
     });
 });

@@ -660,7 +660,8 @@ export default class SeekerPlugin extends Plugin {
         // that is why `seeker:seeker-search` was unreachable. Output defaults to a
         // readable text list (rank/score/path/excerpt); `format=json` emits the
         // machine shape (path/title/score/excerpt, plus `directMatch` on a pinned
-        // row), matching the predecessor plugin so the same parsing works.
+        // row and `mention` on a simple-search mention row), matching the
+        // predecessor plugin so the same parsing works.
         // Formatting + direct-match contract: cli-search-output.ts.
         const registerCliHandler = (this as unknown as {
             registerCliHandler?: (
@@ -732,8 +733,8 @@ export default class SeekerPlugin extends Plugin {
                         // making this call wait out the whole indexing pass (the
                         // modal gets the same preemption via its own edges).
                         const { results } = await this.withQueryInFlight(async () => {
-                            // Filter-only queries browse without the embedder, so
-                            // never make them wait for (or trigger) the model load.
+                            // Model-free queries (filter-only browse, simple search)
+                            // never wait for or trigger the model load.
                             await this.ensureModelLoadedForQuery(orchestrator, query);
                             return orchestrator.search(query, topK, recencyOverride);
                         });
@@ -940,12 +941,12 @@ export default class SeekerPlugin extends Plugin {
         this.forensics?.beat(reason === 'idle' ? 'model-unload-idle' : 'model-unload-bg');
     }
 
-    // Load the embedding model only when `query` needs the embedder. A
-    // filter-only query (tags/filters with no free text) runs the model-free
-    // browse path (SearchOrchestrator.isFilterOnlyQuery), so it must not start
+    // Load the embedding model only when `query` needs the embedder. Model-free
+    // queries (filter-only browse, or a simple search for a configured id) run
+    // without it (SearchOrchestrator.isModelFreeQuery), so they must not start
     // or wait on the model (cold start, offline, mobile memory).
     private async ensureModelLoadedForQuery(orchestrator: SearchOrchestrator, query: string): Promise<void> {
-        if (!orchestrator.isFilterOnlyQuery(query)) await this.ensureModelLoaded();
+        if (!orchestrator.isModelFreeQuery(query)) await this.ensureModelLoaded();
     }
 
     private ensureModelLoaded(): Promise<void> {
@@ -1950,7 +1951,7 @@ export default class SeekerPlugin extends Plugin {
             // a running drain/flush yields at its next batch boundary.
             const { results } = await this.withQueryInFlight(async () => {
                 // The model is only loaded when the query needs the embedder;
-                // filter-only queries browse without it.
+                // model-free queries (filter-only, simple search) run without it.
                 await this.ensureModelLoadedForQuery(orchestrator, query);
                 // topK=1 — we only open the single best hit.
                 return orchestrator.search(query, 1);

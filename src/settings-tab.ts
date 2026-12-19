@@ -858,7 +858,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         new Setting(containerEl).setName('Direct matches').setHeading();
         containerEl.createDiv({
             cls: 'setting-item-description seeker-direct-intro',
-            text: 'When a word in your search matches a rule’s pattern, notes whose property equals that word are shown first. Example: searching tid_abc123_e shows the note with "id: tid_abc123_e" at the top.',
+            text: 'When a word in your search matches a rule’s pattern, notes whose property equals that word are shown first. Example: searching tid_abc123_e shows the note with "id: tid_abc123_e" at the top. Turn on Simple search for a rule to answer searches that are only that id (plus filters) without the embedding model: every note that mentions the id is listed, mentions first.',
         });
 
         this.s.directMatchRules.forEach((rule, index) => {
@@ -884,6 +884,11 @@ export class SeekerSettingTab extends PluginSettingTab {
                 t.setPlaceholder('Property, e.g. id').setValue(rule.field).onChange(v => update({ field: v }));
                 t.inputEl.setAttr('aria-label', 'Property name');
             });
+            row.controlEl.createSpan({ cls: 'seeker-direct-simple-label', text: 'Simple search' });
+            row.addToggle(t => t
+                .setValue(rule.simpleSearch)
+                .setTooltip('Simple search: searches that are only this id skip the embedding model and list notes that mention it, mentions first.')
+                .onChange(v => update({ simpleSearch: v })));
             row.addExtraButton(b => b.setIcon('trash-2').setTooltip('Remove this rule').onClick(async () => {
                 this.s.directMatchRules = this.s.directMatchRules.filter((_, i) => i !== index);
                 await this.save();
@@ -895,7 +900,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         new Setting(containerEl)
             .setDesc(this.s.directMatchRules.length === 0 ? 'No rules. Search shows ranked results only.' : '')
             .addButton(b => b.setButtonText('Add rule').onClick(async () => {
-                this.s.directMatchRules = [...this.s.directMatchRules, { pattern: '', field: '' }];
+                this.s.directMatchRules = [...this.s.directMatchRules, { pattern: '', field: '', simpleSearch: false }];
                 await this.save();
                 this.rerender();
             }));

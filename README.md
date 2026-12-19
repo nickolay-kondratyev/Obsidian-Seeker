@@ -12,6 +12,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 - **Result map** (desktop) — your results drawn as a map beside the list: nearer the centre means more relevant, same colour means the notes are alike. See [below](#result-map).
 - **Similar notes** panel — the notes most like the one you are reading, as a map plus a ranked list. See [below](#similar-notes).
 - **Inline filters** with autosuggestions — narrow by tag, folder, property, date or folder note right in the search box. No syntax to learn: click the search icon to pick a filter from a menu. See [below](#filters).
+- **Direct matches and simple search** — pin notes by a frontmatter id, and list every note that mentions a ticket id without loading the embedding model. See [below](#direct-matches-and-simple-search).
 - **Recently opened** — find the notes you looked at today or this week with the **Search: opened today** / **Search: opened in last 7 days** commands, or the `opened-after:` filter. Opens on your other devices count too. See [Commands](#commands).
 - **52 languages** (plus code).
 - **Notes, Bases and Canvas** — indexes markdown notes, Bases (`.base`) and Canvas boards (`.canvas`). Opening a Canvas result jumps to the matching card when it can.
@@ -92,6 +93,18 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 | Folder notes | `is:folder-note` | Only notes named like the folder they sit in, e.g. `Projects/Alpha/Alpha.md` (capitals don't matter). A note next to its folder (`Projects/Alpha.md` beside `Projects/Alpha/`) does not count, and neither do images. On its own it lists folder notes newest first. |
 | File type | `.canvas`, `.md` | Only canvases, or only markdown notes. Type it as its own word anywhere in the box (`readme.md` is still a normal search word). Type both to allow both. `.ca` + Tab completes to `.canvas`. On its own it lists those files newest first. |
 | Exclude | `-draft` | Leave out notes containing the word |
+
+## Direct matches and simple search
+
+Under **Settings → Seeker → Direct matches** you can give Seeker a pattern for an id used in your notes. The default rule matches ticket ids such as `tid_724_e` against the note's `id` property: searching `tid_724_e` shows the note with `id: tid_724_e` first, marked **Direct match**, above the normal hybrid results.
+
+Turn on **Simple search** for a rule to answer search queries that are only a matching id, plus optional filters (`tid_724_e`, `tid_724_e #action`, `tid_724_e path:"Work/*"`), without loading the embedding model — it works on a cold start, offline, or after a failed model load. Simple search shows:
+
+1. notes whose property equals the id (**Direct match**),
+2. notes that mention the id in their title, text, or property values (**Mentions**),
+3. the other notes matching your filters, most recent first.
+
+All filters (`#tag`, `path:`, dates, `-term`) still apply. With the toggle off, the same query runs hybrid search as before.
 
 ## Image OCR
 

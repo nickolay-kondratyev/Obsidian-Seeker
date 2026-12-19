@@ -468,8 +468,8 @@ describe('settingsFromPersisted — similar-notes panel settings backfill', () =
 });
 
 describe('settingsFromPersisted — directMatchRules', () => {
-    it('GIVEN a data.json without the key THEN seeds the default rule', () => {
-        expect(settingsFromPersisted({}).directMatchRules).toEqual([{ pattern: '^tid_.*_e$', field: 'id' }]);
+    it('GIVEN a data.json without the key THEN seeds the default rule (simple search off)', () => {
+        expect(settingsFromPersisted({}).directMatchRules).toEqual([{ pattern: '^tid_.*_e$', field: 'id', simpleSearch: false }]);
     });
 
     it('GIVEN the user saved an empty list THEN the default stays removed after reload', () => {
@@ -477,7 +477,19 @@ describe('settingsFromPersisted — directMatchRules', () => {
     });
 
     it('GIVEN user rules THEN keeps them as saved', () => {
-        const rules = [{ pattern: '^JIRA-\\d+$', field: 'ticket' }];
+        const rules = [{ pattern: '^JIRA-\\d+$', field: 'ticket', simpleSearch: true }];
+        expect(settingsFromPersisted({ directMatchRules: rules }).directMatchRules).toEqual(rules);
+    });
+
+    it('GIVEN a rule saved before simpleSearch existed THEN round-trips with simple search off', () => {
+        const old = [{ pattern: '^tid_.*_e$', field: 'id' }] as unknown as SeekerSettings['directMatchRules'];
+        const loaded = settingsFromPersisted({ directMatchRules: old }).directMatchRules;
+        expect(loaded).toEqual([{ pattern: '^tid_.*_e$', field: 'id', simpleSearch: false }]);
+        expect(settingsFromPersisted({ directMatchRules: loaded }).directMatchRules).toEqual(loaded);
+    });
+
+    it('GIVEN a rule with simple search on THEN round-trips on', () => {
+        const rules = [{ pattern: '^tid_.*_e$', field: 'id', simpleSearch: true }];
         expect(settingsFromPersisted({ directMatchRules: rules }).directMatchRules).toEqual(rules);
     });
 });

@@ -679,11 +679,15 @@ export interface SeekerSettings {
 
     // Direct-match rules (direct-match.ts): a query word matching a rule's regex
     // pins every note whose frontmatter property equals the matched text above the
-    // hybrid results. Edited in the settings tab's "Direct matches" section. Absent
-    // in data.json → seeded with DEFAULT_DIRECT_MATCH_RULES; a saved empty list
-    // stays empty (directMatchRulesFromPersisted). Invalid rules are kept (the
-    // user's input survives) and skipped at search time. Readonly: replace the
-    // array on change, never mutate it (DEFAULT_SETTINGS holds a frozen one).
+    // hybrid results. A rule with simpleSearch ON instead answers queries that are
+    // ONLY its matched ids (+ filters) with the model-free simple search (mentions
+    // listed after the exact property match). Edited in the settings tab's
+    // "Direct matches" section. Absent in data.json → seeded with
+    // DEFAULT_DIRECT_MATCH_RULES; a saved empty list stays empty
+    // (directMatchRulesFromPersisted). Rules saved before simpleSearch existed load
+    // with simpleSearch: false. Invalid rules are kept (the user's input survives)
+    // and skipped at search time. Readonly: replace the array on change, never
+    // mutate it (DEFAULT_SETTINGS holds a frozen one).
     directMatchRules: readonly DirectMatchRule[];
 
     // NOTE: the compute backend (WebGPU vs WASM) is deliberately NOT a setting.
@@ -815,7 +819,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     similarNotesGraphTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the panel's own copy of the map knobs. New nested key, no migration: completed field by field
     similarNotesListCollapsed: false, // the panel's note list shows under the graph. New key, no migration: settingsFromPersisted repairs it
     similarNotesListShare: DEFAULT_LIST_SHARE, // graph and list split the panel evenly. New key, no migration: settingsFromPersisted repairs it
-    directMatchRules: DEFAULT_DIRECT_MATCH_RULES, // `^tid_.*_e$` → `id`. New key, no migration: settingsFromPersisted seeds it only when absent
+    directMatchRules: DEFAULT_DIRECT_MATCH_RULES, // `^tid_.*_e$` → `id`, simple search OFF. New key, no migration: settingsFromPersisted seeds it only when absent
     sidecarEnabled: true,      // ON (hidden) per the 2026-06-19 ratification; vault-file index persistence for iOS-eviction survival + cross-device sync; only Index location stays user-facing; seeds on next reindex — see field comment
     sidecarIndexLocation: 'config', // hidden literal '.obsidian/plugins/seeker/index'; 'visible' = vault-root 'Seeker Index/' for split-config Obsidian Sync; see field comment
     settingsRev: 12,           // current schema rev; bump alongside a migration in main.ts onload (rev 12 = 2026-10-30 Recency ranking ON by default)
@@ -987,6 +991,10 @@ export interface ScoredChunk extends Chunk {
     // SearchOrchestrator.search): the property lookup it satisfied. Absent = a
     // regular ranked/browsed result. The marker a "direct match" row style keys on.
     directMatch?: DirectMatchKey;
+    // Present ONLY on a simple-search row whose indexed title/body or frontmatter
+    // properties mention the queried id: that id's value. Absent = pinned row (see
+    // directMatch), non-mention row, or any hybrid-search result.
+    mention?: string;
 }
 
 // ---- heap + memory ----

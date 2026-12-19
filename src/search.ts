@@ -50,7 +50,7 @@ import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
 import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
-import { compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows } from './direct-match';
+import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey } from './direct-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
 
@@ -131,6 +131,15 @@ const FULL_PREEMPT_WEDGE_EPISODES = 3;
 const QUOTA_NOTICE_MIN_INTERVAL_MS = 5 * 60_000;
 // Max characters of a result row's snippet (makeSnippet), every search path.
 const RESULT_SNIPPET_MAX_CHARS = 200;
+// Chunk bodies simple search reads from IDB per batch: keeps the working set
+// bounded on large vaults / mobile instead of holding every body in memory.
+const SIMPLE_SEARCH_BODY_BATCH = 256;
+
+// Search-log correlation id: timestamp + the query's first characters.
+const SEARCH_ID_QUERY_CHARS = 20;
+function makeSearchId(query: string): string {
+    return `${Date.now()}-${query.slice(0, SEARCH_ID_QUERY_CHARS)}`;
+}
 
 // ---- Stage-1 candidate-gen caps (Seek Retrieval Relevance & Query §Two-Stage
 // ANN → Rerank, the [!done] callout). The union of the three arms feeds the fp32
@@ -3840,6 +3849,25 @@ export class SearchOrchestrator {
         return parseQuery(query, this.buildFilterContext()).cleanedQuery === '';
     }
 
+    // True when `query` is a simple search: non-blank, its operator-free text is
+    // non-empty, and EVERY word of that text matches a direct-match rule whose
+    // simpleSearch toggle is ON (e.g. `tid_724_e`, `tid_724_e #action`,
+    // `tid_724_e path:"Work/*"`). search() answers it without the embedding model.
+    // Tied to the toggle: with every toggle OFF this is always false (hybrid).
+    isSimpleSearchQuery(query: string): boolean {
+        return this.simpleSearchPlan(query) !== null;
+    }
+
+    // True when search() needs no embedding model: filter-only browse OR simple
+    // search. Modal and CLI entry points gate model loading on this.
+    isModelFreeQuery(query: string): boolean {
+        if (!query.trim()) return false;
+        const filterCtx = this.buildFilterContext();
+        const parsed = parseQuery(query, filterCtx);
+        if (parsed.cleanedQuery === '') return true;
+        return this.simpleSearchPlan(query, filterCtx, parsed) !== null;
+    }
+
     // Resolve the per-search FilterContext from live app + settings: the set of
     // Number-typed properties (read from Obsidian's registry each search — a cheap
     // dictionary lookup) and the date field `before:`/`after:` key off (the Recency
@@ -3983,14 +4011,151 @@ export class SearchOrchestrator {
     }
 
     // The one public query entry (search modal, seeker:search CLI, open-top-result).
-    // Direct-match pins (direct-match.ts) lead, then the hybrid results minus the
-    // pinned notes, capped at topK. No rule hit → exactly hybridSearch's result.
-    // The log entry describes the hybrid search only.
+    // Simple-search queries (see isSimpleSearchQuery) run the model-free
+    // simpleSearch path. Otherwise direct-match pins (direct-match.ts) lead, then
+    // the hybrid results minus the pinned notes, capped at topK. No rule hit →
+    // exactly hybridSearch's result. The log entry describes the search that ran.
     async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
+        const simple = this.simpleSearchPlan(query);
+        if (simple) return this.simpleSearch(query, simple, topK);
         const hybrid = await this.hybridSearch(query, topK, recencyOverride);
         const pinned = await this.directMatchResults(query, hybrid.results);
         if (pinned.length === 0) return hybrid;
         return { results: mergePinnedResults(pinned, hybrid.results, topK), entry: hybrid.entry };
+    }
+
+    // Classification shared by isSimpleSearchQuery / isModelFreeQuery / search():
+    // parse once, return the simple-search keys plus the pin keys (from ALL rules,
+    // so a frontmatter match pins exactly as in hybrid search). Null → not simple.
+    // The `some(simpleSearch)` guard keeps the extra parse/regex compile off the
+    // common case where no rule enables simple search.
+    private simpleSearchPlan(
+        query: string,
+        precomputedCtx?: FilterContext,
+        precomputedParsed?: ReturnType<typeof parseQuery>,
+    ): {
+        filterCtx: FilterContext;
+        parsed: ReturnType<typeof parseQuery>;
+        mentionKeys: DirectMatchKey[];
+        pinKeys: DirectMatchKey[];
+    } | null {
+        if (!query.trim()) return null;
+        if (!this.settings.directMatchRules.some(r => r.simpleSearch === true)) return null;
+        const filterCtx = precomputedCtx ?? this.buildFilterContext();
+        const parsed = precomputedParsed ?? parseQuery(query, filterCtx);
+        if (parsed.cleanedQuery === '') return null;
+        const rules = compileDirectMatchRules(this.settings.directMatchRules);
+        const mentionKeys = simpleSearchKeys(parsed.cleanedQuery, rules);
+        if (mentionKeys === null) return null;
+        return { filterCtx, parsed, mentionKeys, pinKeys: directMatchKeys(parsed.cleanedQuery, rules) };
+    }
+
+    // Model-free "simple search": the query's free text is ONLY ids matching a
+    // simple-search-enabled direct-match rule, plus any inline filters. No embed,
+    // no BM25, no scorer — a structured listing:
+    //   1. exact frontmatter direct-match notes (ScoredChunk.directMatch), in
+    //      selectDirectMatchRows order (key order, then note path);
+    //   2. notes whose indexed title/body or frontmatter property values mention a
+    //      queried id (ScoredChunk.mention), in browseFilterOnly order;
+    //   3. the remaining filter-matching notes, in browseFilterOnly order.
+    // Filters (incl. `-term`) apply through the shared querySelectionMask; one
+    // row per note, capped at topK. Scores stay honest zeros (nothing was scored).
+    private async simpleSearch(
+        query: string,
+        plan: NonNullable<ReturnType<SearchOrchestrator['simpleSearchPlan']>>,
+        topK: number,
+    ): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
+        const t0 = performance.now();
+        const searchId = makeSearchId(query);
+        const { filterCtx, parsed, mentionKeys, pinKeys } = plan;
+        // `opened-after:` reads the open-history store; refresh before matching
+        // (same as hybridSearch).
+        if (parsed.filters?.openedAfter) await this.openHistory?.refresh();
+
+        const idbStart = performance.now();
+        const frame = await this.ensureFrame();
+        const idbReadMs = performance.now() - idbStart;
+        if (!frame) {
+            const entry = this.emptySearchEntry(query, parsed.cleanedQuery, parsed.filters, topK, searchId, idbReadMs, performance.now() - t0);
+            await this.logger.append(entry);
+            return { results: [], entry };
+        }
+
+        const { orderedChunks, orderedIds } = frame;
+        const mask = await this.querySelectionMask(frame, parsed.filters, filterCtx);
+        const pinned = selectDirectMatchRows(orderedChunks, pinKeys, row => !mask || mask[row]);
+        const pinnedPaths = new Set(pinned.map(p => orderedChunks[p.row].note_path ?? ''));
+
+        const eligibleRows: number[] = [];
+        for (let i = 0; i < orderedChunks.length; i++) {
+            if (!mask || mask[i]) eligibleRows.push(i);
+        }
+        // Bodies are not resident (frame-lite): scan them in batches so the whole
+        // corpus is never held in memory at once. Paid ONLY on simple-search
+        // queries. Remembers both the queried id and the chunk that mentions it,
+        // so the awaiting result row shows text that actually contains the id
+        // (and a multi-id query prefers mentionKeys order over frame row order).
+        const mentionByPath = new Map<string, { value: string; chunk: ChunkMeta; keyIndex: number }>();
+        for (let start = 0; start < eligibleRows.length; start += SIMPLE_SEARCH_BODY_BATCH) {
+            const batchRows = eligibleRows.slice(start, start + SIMPLE_SEARCH_BODY_BATCH);
+            const bodyMap = await this.store.getBodiesMap(batchRows.map(i => orderedIds[i]));
+            for (const i of batchRows) {
+                const chunk = orderedChunks[i];
+                const path = chunk.note_path ?? '';
+                if (pinnedPaths.has(path)) continue;
+                const body = bodyMap.get(orderedIds[i]);
+                for (let k = 0; k < mentionKeys.length; k++) {
+                    if (!chunkMentionsValue(chunk, body, mentionKeys[k].value)) continue;
+                    const existing = mentionByPath.get(path);
+                    if (!existing || k < existing.keyIndex) {
+                        mentionByPath.set(path, { value: mentionKeys[k].value, chunk, keyIndex: k });
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Deterministic order for mentions and the rest: the same browse order a
+        // filter-only query uses (recency/last-activity desc, then note_path, then
+        // chunk_id). One row per note: its first chunk in that order.
+        const browsed = this.browseFilterOnly(eligibleRows.map(i => orderedChunks[i]), parsed.filters, filterCtx);
+        const orderedNotes: ChunkMeta[] = [];
+        const seenPaths = new Set<string>();
+        for (const c of browsed) {
+            const path = c.note_path ?? '';
+            if (seenPaths.has(path) || pinnedPaths.has(path)) continue;
+            seenPaths.add(path);
+            orderedNotes.push(c);
+        }
+
+        // Pick at most topK rows in rank order, then fetch ONLY those bodies.
+        const picked: Array<{ chunk: ChunkMeta; marker: { directMatch?: DirectMatchKey; mention?: string } }> = [];
+        const pick = (chunk: ChunkMeta, marker: { directMatch?: DirectMatchKey; mention?: string }): void => {
+            if (picked.length < topK) picked.push({ chunk, marker });
+        };
+        for (const { row, key } of pinned) pick(orderedChunks[row], { directMatch: key });
+        for (const c of orderedNotes) {
+            const mention = mentionByPath.get(c.note_path ?? '');
+            if (mention !== undefined) pick(mention.chunk, { mention: mention.value });
+        }
+        for (const c of orderedNotes) {
+            if (!mentionByPath.has(c.note_path ?? '')) pick(c, {});
+        }
+
+        const resultBodies = await this.store.getBodiesMap(picked.map(p => p.chunk.chunk_id));
+        const results: ScoredChunk[] = picked.map(({ chunk, marker }) => {
+            const content = resultBodies.get(chunk.chunk_id) ?? '';
+            const row: ScoredChunk = { ...unscoredResult(chunk), content, ...marker };
+            row.snippet = makeSnippet(content, [], RESULT_SNIPPET_MAX_CHARS);
+            return row;
+        });
+
+        const entry = this.emptySearchEntry(query, parsed.cleanedQuery, parsed.filters, topK, searchId, idbReadMs, performance.now() - t0);
+        entry.totalChunks = orderedChunks.length;
+        entry.candidateUnionSize = eligibleRows.length;
+        entry.recencyCount = eligibleRows.length;
+        await this.logger.append(entry);
+        return { results, entry };
     }
 
     // Notes pinned by the user's direct-match rules for this query, marked with
@@ -4060,7 +4225,7 @@ export class SearchOrchestrator {
     // shared mutable state, so nothing to race or leak.
     private async hybridSearch(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const t0 = performance.now();
-        const searchId = `${Date.now()}-${query.slice(0, 20)}`;
+        const searchId = makeSearchId(query);
 
         // Parse inline filter syntax (#tag / tag: / path: / [k:v] / numeric /
         // dates). `cleanedQuery` is the residual text we embed + BM25; `filters`

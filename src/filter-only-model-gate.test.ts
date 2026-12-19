@@ -13,6 +13,7 @@ import { DEFAULT_SETTINGS, type FilterContext, type ScoredChunk, type SeekerSett
 import type { SeekerLogger } from './logger';
 import type { SearchOrchestrator } from './search';
 import { parseQuery } from './query-parser';
+import { compileDirectMatchRules, simpleSearchKeys } from './direct-match';
 import SeekerPlugin from './main';
 
 const ONE_DAY_MS = 86_400_000;
@@ -42,12 +43,15 @@ interface GateHarness {
 
 let s: Scenario;
 
-function makeModal(ensureLoaded: ReturnType<typeof vi.fn>): GateHarness {
+function makeModal(
+    ensureLoaded: ReturnType<typeof vi.fn>,
+    settingsOverride: Partial<SeekerSettings> = {},
+): GateHarness {
     const rendered: ScoredChunk[][] = [];
     const statuses: string[] = [];
     const app = { vault: s.vault, metadataCache: {} } as unknown as App;
     const logger = { append: vi.fn(async () => {}), appendError: vi.fn(async () => {}) } as unknown as SeekerLogger;
-    const settings: SeekerSettings = structuredClone(DEFAULT_SETTINGS);
+    const settings: SeekerSettings = { ...structuredClone(DEFAULT_SETTINGS), ...settingsOverride };
     const modal = new SeekerSearchModal(
         app,
         s.orch,
@@ -159,6 +163,70 @@ interface PluginGateInternals {
     ensureModelLoadedForQuery(orchestrator: SearchOrchestrator, query: string): Promise<void>;
 }
 
+const SIMPLE_ID = 'tid_724_e';
+const ID_NOTE = 'IdNote.md';
+const MENTION_NOTE = 'Mention.md';
+const PLAIN_NOTE = 'Plain.md';
+const SIMPLE_RULE = [{ pattern: '^tid_.*_e$', field: 'id', simpleSearch: true }];
+
+describe('GIVEN a cold model and simple search enabled for the ticket rule', () => {
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NOW_MS);
+        s = new Scenario();
+        await s.boot({ directMatchRules: SIMPLE_RULE });
+        s.vault.write(ID_NOTE, `---\nid: ${SIMPLE_ID}\n---\nretro about gardening\n`, NOW_MS - 3_000);
+        s.vault.write(MENTION_NOTE, `follow up on ${SIMPLE_ID}\n`, NOW_MS - 2_000);
+        s.vault.write(PLAIN_NOTE, 'plain note\n', NOW_MS - 1_000);
+        await s.coldStart();
+        s.embedder.embedCalls.length = 0;
+    });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN runSearch gets an id-only query THEN the model is not loaded, no embed runs, and pinned/mention rows paint', async () => {
+        const ensureLoaded = vi.fn(async () => {});
+        const h = makeModal(ensureLoaded, { directMatchRules: SIMPLE_RULE });
+
+        await h.modal.runSearch(SIMPLE_ID);
+
+        expect(ensureLoaded).not.toHaveBeenCalled();
+        expect(h.statuses).toEqual([]);
+        expect(h.rendered).toHaveLength(1);
+        expect(h.rendered[0].map(r => r.note_path)).toEqual([ID_NOTE, MENTION_NOTE, PLAIN_NOTE]);
+        expect(h.rendered[0][0].directMatch).toEqual({ field: 'id', value: SIMPLE_ID });
+        expect(h.rendered[0][1].mention).toBe(SIMPLE_ID);
+        expect(s.embedder.embedCalls).toEqual([]);
+    });
+
+    it('WHEN a previous model load failed THEN an id-only query still paints without a new load attempt', async () => {
+        const ensureLoaded = vi.fn(async () => { throw new Error('offline'); });
+        const h = makeModal(ensureLoaded, { directMatchRules: SIMPLE_RULE });
+
+        await h.modal.runSearch('some words');
+        expect(ensureLoaded).toHaveBeenCalledTimes(1);
+        expect(h.statuses.some(msg => msg.includes('Model load failed'))).toBe(true);
+        const statusCountAfterFailure = h.statuses.length;
+
+        await h.modal.runSearch(SIMPLE_ID);
+
+        expect(ensureLoaded).toHaveBeenCalledTimes(1);
+        expect(h.statuses).toHaveLength(statusCountAfterFailure);
+        expect(h.rendered).toHaveLength(1);
+        expect(h.rendered[0].map(r => r.note_path)).toEqual([ID_NOTE, MENTION_NOTE, PLAIN_NOTE]);
+        expect(s.embedder.embedCalls).toEqual([]);
+    });
+
+    it('WHEN the id rides along with extra words THEN the model is loaded before searching', async () => {
+        const ensureLoaded = vi.fn(async () => {});
+        const h = makeModal(ensureLoaded, { directMatchRules: SIMPLE_RULE });
+
+        await h.modal.runSearch(`${SIMPLE_ID} gardening`);
+
+        expect(ensureLoaded).toHaveBeenCalledTimes(1);
+        expect(h.rendered).toHaveLength(1);
+    });
+});
+
 describe('GIVEN SeekerPlugin gating the model load on the query', () => {
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ['Date'] });
@@ -166,16 +234,23 @@ describe('GIVEN SeekerPlugin gating the model load on the query', () => {
     });
     afterEach(() => { vi.useRealTimers(); });
 
-    // Real parseQuery classifier, with the same runtime context buildFilterContext
-    // supplies (nowMs makes `opened-after:7d` resolve).
+    // Real classifiers (parseQuery + simpleSearchKeys), with the same runtime
+    // context buildFilterContext supplies (nowMs makes `opened-after:7d` resolve)
+    // and the default ticket rule switched ON.
     const orchestrator = {
-        isFilterOnlyQuery: (query: string): boolean => {
+        isModelFreeQuery: (query: string): boolean => {
+            if (!query.trim()) return false;
             const ctx: FilterContext = {
                 dateField: { key: 'modified', createdProp: 'created' },
                 nowMs: Date.now(),
                 numericKeys: new Set<string>(),
             };
-            return parseQuery(query, ctx).cleanedQuery === '';
+            const { cleanedQuery } = parseQuery(query, ctx);
+            if (cleanedQuery === '') return true;
+            return simpleSearchKeys(
+                cleanedQuery,
+                compileDirectMatchRules([{ pattern: '^tid_.*_e$', field: 'id', simpleSearch: true }]),
+            ) !== null;
         },
     } as unknown as SearchOrchestrator;
 
@@ -188,7 +263,7 @@ describe('GIVEN SeekerPlugin gating the model load on the query', () => {
         return { plugin, ensureModelLoaded };
     }
 
-    it.each(['#action', 'opened-after:7d #action'])('WHEN ensureModelLoadedForQuery gets filter-only %s THEN it skips ensureModelLoaded', async query => {
+    it.each(['#action', 'opened-after:7d #action', SIMPLE_ID])('WHEN ensureModelLoadedForQuery gets model-free %s THEN it skips ensureModelLoaded', async query => {
         const { plugin, ensureModelLoaded } = pluginWithStubbedLoad();
 
         await plugin.ensureModelLoadedForQuery(orchestrator, query);
@@ -196,10 +271,10 @@ describe('GIVEN SeekerPlugin gating the model load on the query', () => {
         expect(ensureModelLoaded).not.toHaveBeenCalled();
     });
 
-    it('WHEN ensureModelLoadedForQuery gets a free-text query THEN it calls ensureModelLoaded', async () => {
+    it.each(['fix action', `${SIMPLE_ID} gardening`])('WHEN ensureModelLoadedForQuery gets embedding query %s THEN it calls ensureModelLoaded', async query => {
         const { plugin, ensureModelLoaded } = pluginWithStubbedLoad();
 
-        await plugin.ensureModelLoadedForQuery(orchestrator, 'fix action');
+        await plugin.ensureModelLoadedForQuery(orchestrator, query);
 
         expect(ensureModelLoaded).toHaveBeenCalledTimes(1);
     });

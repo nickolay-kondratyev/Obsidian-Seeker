@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-19T16:16:21Z
 id: tid_733_e
 title: "Ticket-id search: simple mention search and special mention ranking"
-status: open
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-19T15:51:28Z
-status_updated_iso: 2026-12-19T15:51:28Z
+status_updated_iso: 2026-12-19T16:16:21Z
 type: feature
 priority: 2
 assignee: CC_WITH-nickolaykondratyev

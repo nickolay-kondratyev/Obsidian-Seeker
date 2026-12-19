@@ -4,12 +4,14 @@
 //
 // Direct-match rows (ScoredChunk.directMatch) are ranked by their rule, not a
 // score: text shows a dash in the score column plus the "Direct match · …"
-// label line; JSON adds `directMatch: { property, value }`. Their JSON `score`
-// is NOT a relevance read (0 when only the rule found the note): consumers MUST
-// NOT sort or filter rows that carry `directMatch` by `score`.
+// label line; JSON adds `directMatch: { property, value }`. Mentions from a
+// simple search (ScoredChunk.mention) are also unscored: text shows the dash plus
+// "Mentions …"; JSON adds `mention: "<id>"`. Their JSON `score` is NOT a
+// relevance read (0 when nothing scored them): consumers MUST NOT sort or filter
+// rows that carry `directMatch` or `mention` by `score`.
 
 import type { ScoredChunk } from './types';
-import { directMatchLabel } from './direct-match';
+import { directMatchLabel, mentionLabel } from './direct-match';
 
 const SCORE_DECIMALS = 3;
 // Width of a formatted score ("0.000"), so a direct-match dash keeps the columns.
@@ -31,6 +33,7 @@ export function cliSearchJson(results: readonly ScoredChunk[], query: string): s
             excerpt: r.snippet ?? '',
         };
         if (r.directMatch) base.directMatch = { property: r.directMatch.field, value: r.directMatch.value };
+        if (r.mention) base.mention = r.mention;
         return base;
     });
     return JSON.stringify({ results: mapped, query, count: mapped.length });
@@ -46,11 +49,12 @@ export function cliSearchText(results: readonly ScoredChunk[], query: string): s
         '',
     ];
     results.forEach((r, i) => {
-        const scoreCol = r.directMatch
+        const scoreCol = r.directMatch || r.mention
             ? '-'.padStart(Math.ceil(SCORE_COL_WIDTH / 2)).padEnd(SCORE_COL_WIDTH)
             : r.score.toFixed(SCORE_DECIMALS);
         lines.push(`${String(i + 1).padStart(RANK_COL_WIDTH, ' ')}${COL_GAP}${scoreCol}${COL_GAP}${r.note_path}`);
         if (r.directMatch) lines.push(`${INDENT}${directMatchLabel(r.directMatch)}`);
+        else if (r.mention) lines.push(`${INDENT}${mentionLabel(r.mention)}`);
         const excerpt = (r.snippet ?? '').replace(/\s+/g, ' ').trim();
         if (excerpt) lines.push(`${INDENT}${excerpt.length > EXCERPT_MAX_CHARS ? excerpt.slice(0, EXCERPT_MAX_CHARS - 1) + '…' : excerpt}`);
         lines.push('');

@@ -34,7 +34,7 @@ import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
 import { formatLocalIsoWithOffset } from './local-iso-time';
 import { formatTimeAgo } from './relative-time';
-import { directMatchLabel, directMatchTooltip, type DirectMatchKey } from './direct-match';
+import { directMatchLabel, directMatchTooltip, mentionLabel, mentionTooltip, type DirectMatchKey } from './direct-match';
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -170,7 +170,8 @@ function decorateSnippetMarks(root: HTMLElement, re: RegExp): void {
 // the warm path (model already in memory from a prior open) and we skip all
 // "loading…" UI. `ready=false` means the model is not loaded yet; the modal
 // starts it through `ensureLoaded()` ONLY when a query actually needs the
-// embedder (filter-only queries never call it).
+// embedder (model-free queries — filter-only browse and simple search — never
+// call it).
 export interface ModelStatus {
     ready: boolean;
     /** Start (or join) the model load. Called only for queries that need the embedder. */
@@ -192,8 +193,9 @@ interface SeekerResultRow {
     snippetEl: HTMLElement;
     metaEl: HTMLElement;
     scoreEl: HTMLElement;
-    // "Direct match · id = …" badge under the title, shown only on a row a
-    // direct-match rule pinned (ScoredChunk.directMatch); empty + hidden otherwise.
+    // "Direct match · id = …" / "Mentions …" badge under the title, shown only on
+    // a pinned (ScoredChunk.directMatch) or mention (ScoredChunk.mention) row;
+    // empty + hidden otherwise.
     directEl: HTMLElement;
     // Right-hand column: the file's Modified / Created times (live TFile.stat)
     // as "time ago" text, local ISO 8601 with offset in the tooltip. Repainted
@@ -312,9 +314,9 @@ export class SeekerSearchModal extends Modal {
 
     // Model-load decoupling. When `modelReady` is false, a query that needs the
     // embedder triggers `ensureModelLoaded()` through `loadModel()` and awaits
-    // it; a filter-only query bypasses the gate entirely and never touches the
-    // model. The `currentSearch` counter doubles as a "pending query" collapsing
-    // mechanism.
+    // it; a model-free query (filter-only browse, simple search) bypasses the
+    // gate entirely and never touches the model. The `currentSearch` counter
+    // doubles as a "pending query" collapsing mechanism.
     private modelReady: boolean;
     private ensureModelLoaded: () => Promise<void>;
     private modelLoadPromise: Promise<void> | null = null;
@@ -516,7 +518,8 @@ export class SeekerSearchModal extends Modal {
     }
 
     // Prime the index caches off the critical path. warmCaches reads the store
-    // (no model), so a filter-only query gets a hot frame/BM25 on desktop even
+    // (no model), so a model-free query (filter-only or simple search) gets a hot
+    // frame/BM25 on desktop even
     // when the model is never loaded; on mobile warmCaches self-guards until the
     // embedder is loaded (memory-spike guard while the ~250 MB model loads) and
     // is called again when loadModel() succeeds. A no-op once the frame matches
@@ -525,8 +528,8 @@ export class SeekerSearchModal extends Modal {
         void this.orchestrator.warmCaches('modal-open');
     }
 
-    // Start the model load on demand (only a query with free text calls this;
-    // filter-only queries never touch the model). Memoized per modal so
+    // Start the model load on demand (only a query that needs the embedder calls
+    // this; model-free queries never touch the model). Memoized per modal so
     // concurrent searches await the same load. A failure is kept in
     // modelLoadError and surfaced by runSearch until the modal is reopened.
     private loadModel(): Promise<void> {
@@ -729,17 +732,16 @@ export class SeekerSearchModal extends Modal {
     private async runSearch(query: string): Promise<void> {
         const id = ++this.currentSearch;
 
-        // Filter-only queries (tags/filters with no free text) run the
-        // orchestrator's model-free browse path. They must never wait for the
-        // model or fail because the model load failed.
-        const filterOnly = this.orchestrator.isFilterOnlyQuery(query);
+        // Model-free queries (filter-only browse, or a simple search for a
+        // configured id) never wait for the model or fail because its load failed.
+        const modelFree = this.orchestrator.isModelFreeQuery(query);
 
         // Cold-start gate. On the warm path `modelReady` is true and we skip
         // straight to "Searching…". On the cold path we show a distinct status
         // so the user knows their query is held, not lost, then await the load.
         // Whichever holds the latest `id` wins; the others bail on the stale
         // check below.
-        if (!filterOnly && !this.modelReady) {
+        if (!modelFree && !this.modelReady) {
             if (this.modelLoadError) {
                 this.renderStatus(`Model load failed: ${this.modelLoadError.message}`);
                 return;
@@ -1212,7 +1214,7 @@ export class SeekerSearchModal extends Modal {
         }
 
         this.applyRowDates(row, r.note_path, nowMs);
-        this.applyRowDirectMatch(row, r.directMatch);
+        this.applyRowBadge(row, r.directMatch, r.mention);
 
         // Score line, gated on the Display scores setting. Shows the calibrated
         // "Matching %" (the headline relevance read) plus the two ranking bonuses
@@ -1228,9 +1230,9 @@ export class SeekerSearchModal extends Modal {
         // calibrate (the settings toggle is disabled there too). strength == null
         // means the corpus isn't calibrated yet → hide the line, no rank fallback.
         const scoresMeaningful = this.app.vault.getMarkdownFiles().length >= MATCH_STRENGTH_MIN_NOTES;
-        // A direct-match row is ranked by its rule, not a score (a pinned-only row
-        // has none): its badge replaces the score line.
-        if (!r.directMatch && this.settings.showScores && scoresMeaningful && hasTextQuery && strength != null) {
+        // A direct-match or mention row is ranked by its rule/text match, not a
+        // score (a pinned/mention-only row has none): its badge replaces the line.
+        if (!r.directMatch && !r.mention && this.settings.showScores && scoresMeaningful && hasTextQuery && strength != null) {
             // Title shown as a normalized [0,1] match strength (1 = full known-item
             // title match), mirroring how recency renders its raw signal rather than
             // the weighted contribution that enters `final`.
@@ -1282,16 +1284,20 @@ export class SeekerSearchModal extends Modal {
             .catch(() => wrapper.setText(snippet));
     }
 
-    // Mark a row a direct-match rule pinned: accent class on the row + the label
-    // badge under the title (tooltip says why). Cleared on a regular row, since
-    // rows are reused across searches.
-    private applyRowDirectMatch(row: SeekerResultRow, key: DirectMatchKey | undefined): void {
-        const label = key ? directMatchLabel(key) : '';
+    // Mark a row a direct-match rule pinned (accent bar + "Direct match · …"
+    // badge) or a simple-search mention (quieter bar + "Mentions …" badge);
+    // cleared on a regular row, since rows are reused across searches. A pinned
+    // row wins if both apply (simple search never marks pinned notes as mentions).
+    private applyRowBadge(row: SeekerResultRow, key: DirectMatchKey | undefined, mention: string | undefined): void {
+        const isMention = key === undefined && mention !== undefined;
+        const shown = key !== undefined || isMention;
+        const label = key ? directMatchLabel(key) : isMention ? mentionLabel(mention!) : '';
         row.el.toggleClass('is-direct-match', key !== undefined);
-        row.directEl.toggle(key !== undefined);
-        if (row.directEl.textContent === label) return;
-        row.directEl.setText(label);
+        row.el.toggleClass('is-mention', isMention);
+        row.directEl.toggle(shown);
+        if (row.directEl.textContent !== label) row.directEl.setText(label);
         if (key) row.directEl.setAttr('title', directMatchTooltip(key));
+        else if (isMention) row.directEl.setAttr('title', mentionTooltip(mention!));
         else row.directEl.removeAttribute('title');
     }
 

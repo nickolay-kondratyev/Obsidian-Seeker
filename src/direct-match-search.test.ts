@@ -102,7 +102,7 @@ describe('GIVEN two notes share one id', () => {
 describe('GIVEN the same corpus under user-edited rules', () => {
     afterEach(async () => { await s.teardown(); });
 
-    async function bootWith(directMatchRules: { pattern: string; field: string }[]): Promise<void> {
+    async function bootWith(directMatchRules: { pattern: string; field: string; simpleSearch: boolean }[]): Promise<void> {
         s = new Scenario();
         await s.boot({ directMatchRules });
         writeCorpus();
@@ -121,7 +121,7 @@ describe('GIVEN the same corpus under user-edited rules', () => {
     });
 
     it('WHEN a rule has an invalid regex THEN search still works and the valid rule still pins', async () => {
-        await bootWith([{ pattern: '([', field: 'id' }, { pattern: '^tid_.*_e$', field: 'id' }]);
+        await bootWith([{ pattern: '([', field: 'id', simpleSearch: false }, { pattern: '^tid_.*_e$', field: 'id', simpleSearch: false }]);
         expect((await notePaths(ID))[0]).toBe(PINNED);
     });
 });
