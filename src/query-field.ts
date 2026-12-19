@@ -763,8 +763,8 @@ export class PillQueryField {
 
     // Reflects embedder readiness in the search glyph. The glyph rests dimmed
     // (model not loaded) and brightens to full strength once it's ready —
-    // purely ambient, the field stays editable and queries still run while the
-    // model loads (the modal holds them on modelReadyPromise). See
+    // purely ambient, the field stays editable; filter-only queries run right
+    // away while model-needing queries wait for the load. See
     // `.seeker-mag` / `.seeker-mag.is-ready` in styles.css for the fade.
     setModelReady(ready: boolean): void {
         this.magEl.toggleClass('is-ready', ready);

@@ -77,13 +77,13 @@ Run **Open similar notes** to open a side panel that follows the note you are re
 
 ## Filters
 
-Type these in the search box alongside your words. Autosuggestions help you complete them.
+Type these in the search box alongside your words. Autosuggestions help you complete them. A search made only of filters and tags (no words) lists matching notes directly and does not load the embedding model.
 
 Or click (tap on mobile) the search icon at the left of the search box: it opens a menu of these filters. Pick one, then pick a value (a tag, a folder, a date…) and the filter is added next to what you already typed. Each row also shows the syntax, so you can type it directly next time.
 
 | Filter | Example | Meaning |
 |---|---|---|
-| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching: they list the matching notes, most recently modified first. |
+| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching and the embedding model: they list the matching notes, most recently modified first. Tags in frontmatter and in the note text both count. |
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
 | Number property | `[rating>3]` | Numeric comparison on a number property |

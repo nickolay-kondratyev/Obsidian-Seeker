@@ -3829,6 +3829,17 @@ export class SearchOrchestrator {
         await this.logger.append(entry);
     }
 
+    // True when `query` is non-blank and has no free text once inline filters
+    // are stripped: hybridSearch takes the filter-only browse path and NEVER
+    // calls the embedder. Callers gate model loading on this, so a tag/filter-
+    // only query never starts or waits for the model (cold start, offline,
+    // mobile memory). Uses the same FilterContext as search(), so relative
+    // dates (`opened-after:7d`) resolve here exactly as they do there.
+    isFilterOnlyQuery(query: string): boolean {
+        if (!query.trim()) return false;
+        return parseQuery(query, this.buildFilterContext()).cleanedQuery === '';
+    }
+
     // Resolve the per-search FilterContext from live app + settings: the set of
     // Number-typed properties (read from Obsidian's registry each search — a cheap
     // dictionary lookup) and the date field `before:`/`after:` key off (the Recency
@@ -3848,16 +3859,17 @@ export class SearchOrchestrator {
     }
 
     // Order of a filter-only query's browse (search() fast path), first rule wins:
-    //   1. `opened-after:` → most-recently-opened (or, with
+    //   1. any tag (`#project`, `#a #b`, other filter operators allowed, including
+    //      `opened-after:`) → newest LIVE file mtime first, independent of the
+    //      Recency key and of `opened-after:`: a tag is a collection the user is
+    //      working in, so the latest updates lead. Live, not indexed, mtime so
+    //      edits made outside Obsidian count at once.
+    //   2. `opened-after:` (no tag) → most-recently-opened (or, with
     //      openedAfterIncludesModified, modified) first: "what did I touch lately".
-    //   2. any tag (`#project`, `#a #b`, other filter operators allowed) → newest
-    //      LIVE file mtime first, independent of the Recency key: a tag is a
-    //      collection the user is working in, so the latest edits lead. Live,
-    //      not indexed, mtime so edits made outside Obsidian count at once.
     //   3. everything else → the Recency-date browse order.
     private browseFilterOnly(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] {
-        if (filters?.openedAfter) return browseByLastActivity(chunks, path => openedAfterActivityMs(filterCtx, path));
         if (filters?.tags) return browseByLastActivity(chunks, path => this.liveModifiedMs(path));
+        if (filters?.openedAfter) return browseByLastActivity(chunks, path => openedAfterActivityMs(filterCtx, path));
         return browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
     }
 

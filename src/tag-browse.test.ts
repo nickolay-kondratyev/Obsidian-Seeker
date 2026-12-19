@@ -73,16 +73,40 @@ describe('GIVEN #project notes whose created dates run opposite to their modifie
         ]);
     });
 
-    it('WHEN a tag-only query also carries opened-after: THEN last-opened order wins over modified', async () => {
+    it('WHEN a tag-only query also carries opened-after: THEN live modified order wins over last-opened', async () => {
         s.orch.setOpenHistory({
             lastOpenedMs: path => (path === MODIFIED_LONG_AGO ? NOW_MS - 1_000 : path === MODIFIED_LAST_WEEK ? NOW_MS - 2_000 : undefined),
             refresh: async () => {},
         });
-        expect(await notePaths('#project opened-after:7d')).toEqual([MODIFIED_LONG_AGO, MODIFIED_LAST_WEEK, MODIFIED_YESTERDAY_NESTED_TAG]);
+        expect(await notePaths('#project opened-after:7d')).toEqual([
+            MODIFIED_YESTERDAY_NESTED_TAG, MODIFIED_LAST_WEEK, MODIFIED_LONG_AGO,
+        ]);
     });
 
     it('WHEN a tag comes with free text THEN results are ranked (scored), not browsed', async () => {
         const { results } = await s.orch.search(`${TOKEN} #project`);
         expect(results[0].score).toBeGreaterThan(0);
+    });
+});
+
+describe('GIVEN a note tagged in frontmatter, a note tagged inline, and an untagged note', () => {
+    const FRONTMATTER_TAG = 'FrontmatterTag.md';
+    const INLINE_TAG = 'InlineTag.md';
+    const UNTAGGED = 'Untagged.md';
+
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NOW_MS);
+        s = new Scenario();
+        await s.boot({ recencyEpsilon: 0 });
+        s.vault.write(FRONTMATTER_TAG, `---\ntags: [action]\n---\n${TOKEN} frontmatter\n`, NOW_MS - 2_000);
+        s.vault.write(INLINE_TAG, `${TOKEN} inline #action\n`, NOW_MS - 1_000);
+        s.vault.write(UNTAGGED, `${TOKEN} untagged\n`, NOW_MS - 3_000);
+        await s.coldStart();
+    });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN searching only #action THEN exactly the frontmatter-tagged and inline-tagged notes match', async () => {
+        expect((await notePaths('#action')).sort()).toEqual([FRONTMATTER_TAG, INLINE_TAG]);
     });
 });

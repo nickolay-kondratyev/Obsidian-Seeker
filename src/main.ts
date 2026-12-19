@@ -732,10 +732,9 @@ export default class SeekerPlugin extends Plugin {
                         // making this call wait out the whole indexing pass (the
                         // modal gets the same preemption via its own edges).
                         const { results } = await this.withQueryInFlight(async () => {
-                            // No modal here to overlap the cold-start, so block on the
-                            // model load (3–10 s first call) before querying — otherwise
-                            // the orchestrator embeds against an unloaded model.
-                            await this.ensureModelLoaded();
+                            // Filter-only queries browse without the embedder, so
+                            // never make them wait for (or trigger) the model load.
+                            await this.ensureModelLoadedForQuery(orchestrator, query);
                             return orchestrator.search(query, topK, recencyOverride);
                         });
 
@@ -773,7 +772,7 @@ export default class SeekerPlugin extends Plugin {
                         // Under the query-in-flight gate, same as seeker:search: a
                         // running drain/flush yields at its next batch boundary.
                         const { results } = await this.withQueryInFlight(async () => {
-                            await this.ensureModelLoaded();
+                            await this.ensureModelLoadedForQuery(orchestrator, query);
                             return orchestrator.search(query, rank);
                         });
                         const hit = results[rank - 1];
@@ -939,6 +938,14 @@ export default class SeekerPlugin extends Plugin {
         // Synchronous breadcrumb too — the background unload races a possible
         // jetsam kill, and the async log line above can be lost to it.
         this.forensics?.beat(reason === 'idle' ? 'model-unload-idle' : 'model-unload-bg');
+    }
+
+    // Load the embedding model only when `query` needs the embedder. A
+    // filter-only query (tags/filters with no free text) runs the model-free
+    // browse path (SearchOrchestrator.isFilterOnlyQuery), so it must not start
+    // or wait on the model (cold start, offline, mobile memory).
+    private async ensureModelLoadedForQuery(orchestrator: SearchOrchestrator, query: string): Promise<void> {
+        if (!orchestrator.isFilterOnlyQuery(query)) await this.ensureModelLoaded();
     }
 
     private ensureModelLoaded(): Promise<void> {
@@ -1850,12 +1857,9 @@ export default class SeekerPlugin extends Plugin {
     // command passes none; the obsidian://seeker deep-link passes the URL's query).
     // Decouples modal-open from model-load: the model can take 3–10 s cold-start
     // (7.6 s on iOS first-run, per the [[Seek Model Performance]] revision trail)
-    // and the input field has no reason to wait — the orchestrator only needs the
-    // model at query-execution time. We start the load eagerly (overlapping the
-    // user's typing latency) and hand the in-flight promise to the modal, which
-    // awaits it inside `runSearch`, not `onOpen`. The .catch is the unhandled-
-    // rejection guard for when nothing in the modal ever awaits it (e.g. the user
-    // closes the modal before typing); errors are already logged in ensureModelLoaded.
+    // and the input field has no reason to wait. The modal starts the load only
+    // when a query actually needs the embedder, so a filter/tag-only search (or
+    // just opening the modal) never loads or depends on the model.
     // The version-stale banner spec for the search modal, or null when the index
     // identity matches this build (the common case). Platform-independent: the banner is
     // a signpost whose button opens Settings (the modal owns that), so the only policy
@@ -1906,13 +1910,11 @@ export default class SeekerPlugin extends Plugin {
         this.pushTaskContext('search');
         try {
             const wasLoaded = this.embedder.loaded;
-            const loadPromise = this.ensureModelLoaded();
-            loadPromise.catch(() => { /* logged in ensureModelLoaded */ });
             new SeekerSearchModal(
                 this.app,
                 this.orchestrator,
                 this.logger,
-                { ready: wasLoaded, promise: loadPromise },
+                { ready: wasLoaded, ensureLoaded: () => this.ensureModelLoaded() },
                 this.settings,
                 (active) => this.onSearchActivity(active),
                 (inFlight) => this.onQueryInFlight(inFlight),
@@ -1922,8 +1924,7 @@ export default class SeekerPlugin extends Plugin {
                 () => this.saveSettings(),
             ).open();
         } catch (e) {
-            // Synchronous failure path (rare — only if the Modal ctor or
-            // ensureModelLoaded throws before returning a promise).
+            // Synchronous failure path (rare — only if the Modal ctor throws).
             this.logger.appendError('seeker-search:open', e).catch(() => {});
             new Notice('Seeker: search failed to open — see the developer console.');
         } finally {
@@ -1948,9 +1949,9 @@ export default class SeekerPlugin extends Plugin {
             // Under the query-in-flight gate, same as the seeker:search CLI handler:
             // a running drain/flush yields at its next batch boundary.
             const { results } = await this.withQueryInFlight(async () => {
-                // No modal to overlap the cold-start, so block on the model load
-                // (3–10 s first call) before querying — same as the CLI handler.
-                await this.ensureModelLoaded();
+                // The model is only loaded when the query needs the embedder;
+                // filter-only queries browse without it.
+                await this.ensureModelLoadedForQuery(orchestrator, query);
                 // topK=1 — we only open the single best hit.
                 return orchestrator.search(query, 1);
             });

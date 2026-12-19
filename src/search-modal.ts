@@ -168,13 +168,13 @@ function decorateSnippetMarks(root: HTMLElement, re: RegExp): void {
 
 // Status of the embedder model at the time the modal opens. `ready=true` is
 // the warm path (model already in memory from a prior open) and we skip all
-// "loading…" UI. `ready=false` means the caller kicked off
-// `ensureModelLoaded()` without awaiting and handed us the promise so the
-// modal can render + accept input *during* the ~3–10 s cold start, then
-// fire the pending query the moment the model resolves.
+// "loading…" UI. `ready=false` means the model is not loaded yet; the modal
+// starts it through `ensureLoaded()` ONLY when a query actually needs the
+// embedder (filter-only queries never call it).
 export interface ModelStatus {
     ready: boolean;
-    promise: Promise<void>;
+    /** Start (or join) the model load. Called only for queries that need the embedder. */
+    ensureLoaded: () => Promise<void>;
 }
 
 // A reused result row. We hold the leaf elements so reconciliation can update
@@ -310,11 +310,14 @@ export class SeekerSearchModal extends Modal {
     // unreadable store, so a still-warming index is never mislabeled "not indexed".
     private indexEmpty = false;
 
-    // Model-load decoupling. When `modelReady` is false, `runSearch` awaits
-    // `modelReadyPromise` before calling the orchestrator. The existing
-    // `currentSearch` counter doubles as a "pending query" collapsing mechanism.
+    // Model-load decoupling. When `modelReady` is false, a query that needs the
+    // embedder triggers `ensureModelLoaded()` through `loadModel()` and awaits
+    // it; a filter-only query bypasses the gate entirely and never touches the
+    // model. The `currentSearch` counter doubles as a "pending query" collapsing
+    // mechanism.
     private modelReady: boolean;
-    private modelReadyPromise: Promise<void>;
+    private ensureModelLoaded: () => Promise<void>;
+    private modelLoadPromise: Promise<void> | null = null;
     private modelLoadError: Error | null = null;
 
     // Teardown for the mobile visualViewport listeners (keyboard-aware sizing).
@@ -373,7 +376,7 @@ export class SeekerSearchModal extends Modal {
             reportFailure: (context, e) => void this.logger.appendError(context, e).catch(() => {}),
         });
         this.modelReady = modelStatus.ready;
-        this.modelReadyPromise = modelStatus.promise;
+        this.ensureModelLoaded = modelStatus.ensureLoaded;
         this.onSearchActivity = onSearchActivity;
         this.onQueryInFlight = onQueryInFlight;
     }
@@ -489,40 +492,16 @@ export class SeekerSearchModal extends Modal {
         // gives a minimal "full results only" modal (just field + results).
         if (this.settings.showHotkeyHints) this.buildFooter(contentEl);
 
-        // Observe the in-flight model load (no-op on the warm path). On the cold
-        // path: when the model resolves, refresh the empty-state copy so the
-        // resting UI doesn't lie. We deliberately don't auto-trigger a search —
-        // the user's keystrokes already fired a runSearch awaiting the same
-        // promise, so it proceeds on its own.
         // Ambient model-state affordance (replaces the old "model loaded"
         // toast): the search glyph rests dimmed and brightens once the embedder
         // is ready. Warm opens set it on now (synchronous → no animation); cold
-        // opens fade it in when the promise resolves. Input stays live throughout.
+        // opens fade it in when a model-needing query loads the model on demand.
         this.field.setModelReady(this.modelReady);
-        if (!this.modelReady) {
-            this.modelReadyPromise.then(() => {
-                // The modal may have closed while the model was still loading
-                // (e.g. the user dismissed it before the cold start finished) —
-                // don't touch the (unloaded) field or paint into detached DOM.
-                if (this.closed) return;
-                this.modelReady = true;
-                this.field?.setModelReady(true);
-                if (!this.lastQuery.trim()) this.renderEmpty();
-            }).catch(err => {
-                if (this.closed) return;
-                this.modelLoadError = err instanceof Error ? err : new Error(String(err));
-                // Leave the glyph dimmed — it honestly reflects "never loaded";
-                // the failure itself is surfaced as status text / a Notice.
-                if (!this.lastQuery.trim()) {
-                    this.renderStatus(`Model load failed: ${this.modelLoadError.message}`);
-                }
-            });
-        }
 
         // Warm the search frame + BM25 the moment the modal opens, so the cold
-        // IDB/frame/BM25 build overlaps the model load and the user's first
-        // keystrokes instead of blocking the first query (the cold selectFetchMs /
-        // binary-scan / BM25-fit cost). See warmIndex().
+        // IDB/frame/BM25 build overlaps the user's first keystrokes instead of
+        // blocking the first query (the cold selectFetchMs / binary-scan /
+        // BM25-fit cost). See warmIndex().
         this.warmIndex();
 
         // Cold-start onboarding: probe the store off the critical path. If nothing is
@@ -536,17 +515,37 @@ export class SeekerSearchModal extends Modal {
         this.onSearchActivity?.(true);
     }
 
-    // Prime the index caches off the critical path. On mobile warmCaches bails
-    // until the embedder is loaded (a memory-spike guard while the ~250 MB model
-    // is mid-load — see search.ts), so on the cold path we warm once the model
-    // resolves; on the warm path (model already resident — the common desktop
-    // case) we warm immediately. One call on every platform: the platform-specific
-    // deferral lives in warmCaches, which self-guards and is a no-op once the
-    // frame matches the live generation, so a redundant open never costs anything.
+    // Prime the index caches off the critical path. warmCaches reads the store
+    // (no model), so a filter-only query gets a hot frame/BM25 on desktop even
+    // when the model is never loaded; on mobile warmCaches self-guards until the
+    // embedder is loaded (memory-spike guard while the ~250 MB model loads) and
+    // is called again when loadModel() succeeds. A no-op once the frame matches
+    // the live generation, so a redundant open never costs anything.
     private warmIndex(): void {
-        const warm = () => { void this.orchestrator.warmCaches('modal-open'); };
-        if (this.modelReady) warm();
-        else this.modelReadyPromise.then(warm).catch(() => { /* model-load failure already surfaced */ });
+        void this.orchestrator.warmCaches('modal-open');
+    }
+
+    // Start the model load on demand (only a query with free text calls this;
+    // filter-only queries never touch the model). Memoized per modal so
+    // concurrent searches await the same load. A failure is kept in
+    // modelLoadError and surfaced by runSearch until the modal is reopened.
+    private loadModel(): Promise<void> {
+        if (this.modelReady) return Promise.resolve();
+        if (!this.modelLoadPromise) {
+            this.modelLoadPromise = this.ensureModelLoaded().then(() => {
+                this.modelReady = true;
+                this.modelLoadError = null;
+                if (this.closed) return;
+                this.field?.setModelReady(true);
+                this.warmIndex();
+                if (!this.lastQuery.trim()) this.renderEmpty();
+            }).catch(err => {
+                this.modelLoadPromise = null;
+                this.modelLoadError = err instanceof Error ? err : new Error(String(err));
+                throw err;
+            });
+        }
+        return this.modelLoadPromise;
     }
 
     onClose(): void {
@@ -730,19 +729,24 @@ export class SeekerSearchModal extends Modal {
     private async runSearch(query: string): Promise<void> {
         const id = ++this.currentSearch;
 
+        // Filter-only queries (tags/filters with no free text) run the
+        // orchestrator's model-free browse path. They must never wait for the
+        // model or fail because the model load failed.
+        const filterOnly = this.orchestrator.isFilterOnlyQuery(query);
+
         // Cold-start gate. On the warm path `modelReady` is true and we skip
         // straight to "Searching…". On the cold path we show a distinct status
-        // so the user knows their query is held, not lost, then await the same
-        // promise every concurrent runSearch awaits. Whichever holds the latest
-        // `id` wins; the others bail on the stale check below.
-        if (!this.modelReady) {
+        // so the user knows their query is held, not lost, then await the load.
+        // Whichever holds the latest `id` wins; the others bail on the stale
+        // check below.
+        if (!filterOnly && !this.modelReady) {
             if (this.modelLoadError) {
                 this.renderStatus(`Model load failed: ${this.modelLoadError.message}`);
                 return;
             }
             this.renderStatus('Loading model… your query will run as soon as it’s ready.');
             try {
-                await this.modelReadyPromise;
+                await this.loadModel();
             } catch (e) {
                 if (id !== this.currentSearch || this.closed) return;
                 this.renderStatus(`Model load failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -751,7 +755,6 @@ export class SeekerSearchModal extends Modal {
             // Bail if a newer query superseded us during load OR the modal was
             // closed while we waited — either way there's nothing left to paint.
             if (id !== this.currentSearch || this.closed) return;
-            this.modelReady = true;
         }
 
         this.beginInFlight();
