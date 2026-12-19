@@ -37,8 +37,22 @@ The first index downloads the embedding model once per device (see [Network use]
 | **Search in current folder** | Search only the active note's folder and its subfolders. Opens search pre-filled with an editable `path:"Folder/*"` filter; delete it to search the whole vault again. |
 | **Search: opened today** | List the notes you opened today (on any of your devices), most recent first. Opens search pre-filled with an editable `opened-after:0d` filter; type words after it to search within them. |
 | **Search: opened in last 7 days** | Same, for today and the 7 days before it (`opened-after:7d`). |
-| **Custom search commands** | Create your own saved searches: a name plus a query or filter such as `tag:#project path:"Work/*"`. Each saved command appears in the palette as **Search: \<name\>** and opens Search pre-filled with that query. Also available from Settings → Seeker → Commands. |
+| **Custom search commands** | Create your own saved searches — see [below](#custom-search-commands). |
 | **Open similar notes** | Open the Similar notes panel in the right sidebar. Running it again brings the panel forward. |
+
+### Custom search commands
+
+Run **Custom search commands** from the command palette (or open **Settings → Seeker → Commands** and click **Manage commands**). Give a command a name and a query — words, filters, or both — and save it. Each saved command appears in the palette as **Search: \<name\>** and opens the search window pre-filled with its query, ready to edit or run.
+
+| Name | Query | What it finds |
+|---|---|---|
+| Opened since yesterday | `opened-after:1d` | Notes you opened since yesterday (also notes modified in that time, unless you turn that off — see [Filters](#filters)) |
+| Work notes | `path:"Work/*"` | Notes under the Work folder and its subfolders |
+| Open drafts | `[status:draft] -done` | Notes with `status: draft` that do not mention "done" |
+| Recent meetings | `tag:#meeting after:7d` | Meeting notes modified in the last 7 days |
+| Folder notes | `is:folder-note` | Only notes named like their folder |
+
+Combine words and filters in the same query, e.g. `tag:#project path:"Work/*" roadmap`. Rename a command and its palette hotkey still works; delete its row and save to remove the command.
 
 Inside the search window:
 
