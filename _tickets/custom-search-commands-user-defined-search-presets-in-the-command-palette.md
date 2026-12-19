@@ -1,12 +1,12 @@
 ---
-closed_iso: 2026-12-19T19:44:53Z
+closed_iso: 2026-12-19T19:52:03Z
 id: tid_762_e
 title: "Custom search commands: user-defined search presets in the command palette"
 status: closed
 deps: []
 links: []
 created_iso: 2026-12-19T19:28:07Z
-status_updated_iso: 2026-12-19T19:44:53Z
+status_updated_iso: 2026-12-19T19:52:03Z
 type: feature
 priority: 2
 assignee: CC_WITH-nickolaykondratyev
