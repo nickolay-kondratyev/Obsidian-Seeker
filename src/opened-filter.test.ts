@@ -175,3 +175,58 @@ describe('GIVEN default settings', () => {
         expect(DEFAULT_SETTINGS.openedAfterIncludesModified).toBe(true);
     });
 });
+
+describe('GIVEN tagged notes opened vs never opened — scoped tag suggestions', () => {
+    const OPENED_RECENT = 'OpenedRecent.md';
+    const OPENED_OTHER = 'OpenedOther.md';
+    const LONG_OPENED = 'LongOpened.md';
+    const NEVER_TAGGED = 'NeverTagged.md';
+
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NOW_MS);
+        s = new Scenario();
+        // Off: only the open history (not fixture mtimes) admits the opened notes.
+        await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified: false });
+        s.vault.write(OPENED_RECENT, `${TOKEN} #recent #shared`, NOW_MS - 30 * ONE_DAY_MS);
+        s.vault.write(OPENED_OTHER, `${TOKEN} #other`, NOW_MS - 30 * ONE_DAY_MS);
+        // Long enough for several chunks: its tags must count once per note.
+        s.vault.write(LONG_OPENED, `${TOKEN} #recent ` + 'lorem ipsum '.repeat(500), NOW_MS - 30 * ONE_DAY_MS);
+        s.vault.write(NEVER_TAGGED, `${TOKEN} #stale`, NOW_MS - 10 * ONE_DAY_MS);
+        await s.coldStart();
+        history = new FakeOpenHistory(new Map([
+            [OPENED_RECENT, NOW_MS - 1_000],
+            [OPENED_OTHER, NOW_MS - 2_000],
+            [LONG_OPENED, NOW_MS - 3_000],
+        ]));
+        s.orch.setOpenHistory(history);
+    });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN scopedTagCounts runs for opened-after:7d THEN only tags on opened notes are counted once per note', async () => {
+        // Warm the resident frame + open history through the real search path.
+        await s.orch.search('opened-after:7d');
+        const counts = s.orch.scopedTagCounts('opened-after:7d');
+        expect(counts).not.toBeNull();
+        expect(Object.fromEntries(counts!)).toEqual({ recent: 2, shared: 1, other: 1 });
+        expect(counts!.has('stale')).toBe(false);
+    });
+
+    it('WHEN the query has no metadata filter THEN scopedTagCounts returns null (vault-wide fallback)', async () => {
+        await s.orch.search(TOKEN);
+        expect(s.orch.scopedTagCounts('')).toBeNull();
+        expect(s.orch.scopedTagCounts('just some words')).toBeNull();
+    });
+
+    it('WHEN a tag filter is already in the query THEN it narrows the scoped counts too', async () => {
+        await s.orch.search('opened-after:7d');
+        const counts = s.orch.scopedTagCounts('opened-after:7d tag:recent');
+        expect(Object.fromEntries(counts!)).toEqual({ recent: 2, shared: 1 });
+    });
+
+    it('WHEN the filters match no notes THEN the scoped map is empty (no tags offered)', async () => {
+        await s.orch.search('opened-after:7d');
+        const counts = s.orch.scopedTagCounts('opened-after:7d path:Nowhere/*');
+        expect(counts!.size).toBe(0);
+    });
+});

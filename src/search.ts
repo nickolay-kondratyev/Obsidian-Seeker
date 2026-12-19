@@ -266,6 +266,14 @@ type FileContent =
     | { kind: 'text'; text: string; contentHash: string }
     | { kind: 'unknown'; contentHash: string };
 
+// Any metadata filter that narrows the note set for scoped tag suggestions?
+// `-term` alone does not count: it is body-level and deliberately ignored here.
+function hasScopingFilters(f: QueryFilters): boolean {
+    return !!(f.tags?.length || f.frontmatter || f.includePaths?.length ||
+        f.numeric?.length || f.dateAfter || f.dateBefore || f.openedAfter ||
+        f.folderNote || f.fileTypes?.length || f.numericTypeMismatch?.length);
+}
+
 export class SearchOrchestrator {
     private app: App;
     private store: IndexStore;
@@ -300,6 +308,12 @@ export class SearchOrchestrator {
     // and rename events and the background flush) and handed in via
     // setOpenHistory. Null in tests/the harness = no file was ever opened.
     private openHistory: LastOpenedLookup | null = null;
+
+    // One-entry memo for scopedTagCounts(): the non-tag filter selection is
+    // stable while the user types a tag prefix, so `#` completion pays one frame
+    // pass per filter change, not one per keystroke. Keyed on the frame object +
+    // its generation so a rebuilt or delta-patched frame recomputes.
+    private scopedTagsCache: { key: string; frame: ResidentFrame; generation: number; counts: Map<string, number> } | null = null;
 
     // The OCR engine (a srcdoc iframe hosting tesseract.js; ticket 2/4). Set by
     // the plugin only on desktop with indexImages on; null everywhere else, so
@@ -434,6 +448,7 @@ export class SearchOrchestrator {
     // Hand in the plugin's one open-history store (see the openHistory field).
     setOpenHistory(store: LastOpenedLookup | null): void {
         this.openHistory = store;
+        this.scopedTagsCache = null;
     }
 
     // Release the off-thread scorer's Worker. Called from the plugin's onunload
@@ -3868,6 +3883,54 @@ export class SearchOrchestrator {
         return this.simpleSearchPlan(query, filterCtx, parsed) !== null;
     }
 
+    // Tag counts among notes that pass the metadata filters in `query` (the
+    // active tag token is excluded by the caller). Backs the modal's tag
+    // suggestions so `#` after `opened-after:7d` offers only tags on notes in
+    // that set, with note counts scoped to those notes. Synchronous and
+    // resident-frame-only: returns null when there is no scoping filter or the
+    // frame is not loaded, so the suggester falls back to its vault-wide
+    // dictionary. `-term` negation is deliberately ignored — it needs a full
+    // body scan, not worth it on a keystroke. Keys are lowercased tag names
+    // without the leading '#'; counts are notes (chunk metadata is note-level,
+    // so one matcher call per note is enough).
+    scopedTagCounts(query: string): Map<string, number> | null {
+        const frame = this.frameCache;
+        if (!frame) return null;
+        const filterCtx = this.buildFilterContext();
+        const { filters } = parseQuery(query, filterCtx);
+        if (!filters || !hasScopingFilters(filters)) return null;
+        const scope: QueryFilters = { ...filters, exclude: null };
+        const key = JSON.stringify({
+            scope,
+            dateField: filterCtx.dateField,
+            openedAfterIncludesModified: this.settings.openedAfterIncludesModified,
+        });
+        if (this.scopedTagsCache && this.scopedTagsCache.key === key
+            && this.scopedTagsCache.frame === frame && this.scopedTagsCache.generation === frame.generation) {
+            return this.scopedTagsCache.counts;
+        }
+        const matcher = compileMatcher(scope, filterCtx);
+        const counts = new Map<string, number>();
+        const seenNotes = new Set<string>();
+        for (let i = 0; i < frame.orderedChunks.length; i++) {
+            if (!frame.validRows[i]) continue;
+            const chunk = frame.orderedChunks[i];
+            const path = chunk.note_path ?? '';
+            if (seenNotes.has(path)) continue;
+            seenNotes.add(path);
+            if (!matcher(chunk)) continue;
+            const seenTags = new Set<string>();
+            for (const raw of chunk.metadata.tags ?? []) {
+                const tag = raw.replace(/^#/, '').toLowerCase();
+                if (!tag || seenTags.has(tag)) continue;
+                seenTags.add(tag);
+                counts.set(tag, (counts.get(tag) ?? 0) + 1);
+            }
+        }
+        this.scopedTagsCache = { key, frame, generation: frame.generation, counts };
+        return counts;
+    }
+
     // Resolve the per-search FilterContext from live app + settings: the set of
     // Number-typed properties (read from Obsidian's registry each search — a cheap
     // dictionary lookup) and the date field `before:`/`after:` key off (the Recency
@@ -4070,7 +4133,10 @@ export class SearchOrchestrator {
         const { filterCtx, parsed, mentionKeys, pinKeys } = plan;
         // `opened-after:` reads the open-history store; refresh before matching
         // (same as hybridSearch).
-        if (parsed.filters?.openedAfter) await this.openHistory?.refresh();
+        if (parsed.filters?.openedAfter) {
+            await this.openHistory?.refresh();
+            this.scopedTagsCache = null;
+        }
 
         const idbStart = performance.now();
         const frame = await this.ensureFrame();
@@ -4239,7 +4305,10 @@ export class SearchOrchestrator {
         // `opened-after:` reads the open-history store; the first search after
         // startup must not match against a not-yet-loaded (empty) view. Only
         // these searches pay the await.
-        if (filters?.openedAfter) await this.openHistory?.refresh();
+        if (filters?.openedAfter) {
+            await this.openHistory?.refresh();
+            this.scopedTagsCache = null;
+        }
 
         // ---- S0: resident-tier read ------------------------------------
         // listAllChunks is unavoidable: BM25 needs all chunks to build its

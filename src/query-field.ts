@@ -428,6 +428,10 @@ export interface DeriveContext {
     // See PillQueryField's constructor `dateFieldLabel`.
     dateFieldLabel: string;
     nowMs: number;
+    // Serialized committed filter pills ahead of the editable text. Pills are
+    // separate DOM nodes, so `text` alone omits them; tag completion scopes its
+    // suggestions to the filters already in force using this prefix.
+    committedPrefix?: string;
 }
 
 export interface Derived {
@@ -505,7 +509,7 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
     // through. Committed rows produce a `tag` pill (op below), identical to
     // the `tag:` path, so the warn-pill + serialization are shared.
     if (last.startsWith('#') && !last.startsWith('##')) {
-        const list = ctx.suggester.listSuggestions(text, 8).filter(s => s.kind === 'tag');
+        const list = ctx.suggester.listSuggestions(text, 8, ctx.committedPrefix).filter(s => s.kind === 'tag');
         const items: MenuItem[] = list.map(s => ({
             type: 'value', op: 'tag', value: s.value, label: `#${s.value}`, hint: `${s.count} notes`,
         }));
@@ -553,7 +557,7 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
         }
 
         if (op === 'tag' || op === 'path') {
-            const list = ctx.suggester.listSuggestions(text, 8).filter(s => s.kind === op);
+            const list = ctx.suggester.listSuggestions(text, 8, ctx.committedPrefix).filter(s => s.kind === op);
             const items: MenuItem[] = list.map(s => ({
                 type: 'value', op, value: s.value,
                 label: op === 'tag' ? `#${s.value}` : s.value,
@@ -817,7 +821,8 @@ export class PillQueryField {
             if (activeDocument.activeElement === this.editEl) caretToEnd(this.editEl);
         }
         const text = this.readText();
-        const d = deriveSuggestions(text, { suggester: this.suggester, dateFieldLabel: this.dateFieldLabel, nowMs: Date.now() });
+        const committedPrefix = this.tokens.map(serializePill).join(' ');
+        const d = deriveSuggestions(text, { suggester: this.suggester, dateFieldLabel: this.dateFieldLabel, nowMs: Date.now(), committedPrefix });
         this.ghost = d.ghost;
         this.sugg = d.sugg;
         // Each re-derive is a fresh menu — engagement doesn't carry across

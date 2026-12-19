@@ -439,8 +439,11 @@ export class SeekerSearchModal extends Modal {
         contentEl.empty();
 
         // Build the suggestion dictionaries once (one in-memory cache pass) and
-        // the tag set used to flag non-binding `tag:` pills.
-        this.suggester = new SuggestEngine().build(this.app, this.settings);
+        // the tag set used to flag non-binding `tag:` pills. The scoped-tag
+        // provider narrows tag suggestions to notes matching the query's other
+        // filters (e.g. `#` after `opened-after:7d`); it fails soft to null when
+        // the resident frame is not loaded.
+        this.suggester = new SuggestEngine().build(this.app, this.settings, q => this.orchestrator.scopedTagCounts(q));
         this.vaultTagSet = this.collectVaultTags();
 
         // Component 1 — the token/pill query field. Numeric-key validation (the red

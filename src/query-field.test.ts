@@ -349,3 +349,51 @@ describe('file-type word completion (.md / .canvas)', () => {
         expect(deriveSuggestions('.pn', ctx()).ghost).toBe('');
     });
 });
+
+describe('tag suggestions — committed filter pills scope the tag list', () => {
+    // Effective "now" resolved locally for the pill's absolute date, mirroring
+    // what PillQueryField passes in its DeriveContext.
+    const scopePrefix = 'opened-after:2026-10-23';
+    const app = {
+        metadataTypeManager: { getAllProperties: () => ({}) },
+        metadataCache: {
+            getTags: () => ({ '#work': 5, '#week': 2 }),
+            getFileCache: () => ({ frontmatter: {}, tags: [] }),
+        },
+        vault: { getMarkdownFiles: () => [], getConfig: () => [] },
+    } as unknown as Parameters<SuggestEngine['build']>[0];
+
+    function scopedSuggester() {
+        const seen: string[] = [];
+        const engine = new SuggestEngine().build(app, undefined, q => {
+            seen.push(q);
+            // Only notes passing opened-after carry #week, while #work is on
+            // the unfiltered vault.
+            return q.includes(scopePrefix) ? new Map([['week', 1]]) : null;
+        });
+        return { engine, seen };
+    }
+
+    it('GIVEN a committed opened-after pill WHEN typing # THEN only tags on matching notes are offered', () => {
+        const { engine, seen } = scopedSuggester();
+        const d = deriveSuggestions('#', { suggester: engine, dateFieldLabel: 'created', nowMs: NOW_MS, committedPrefix: scopePrefix });
+        expect(d.sugg.items.map(i => i.label)).toEqual(['#week']);
+        expect(d.sugg.items[0].hint).toBe('1 notes');
+        expect(d.ghost).toBe('week');
+        expect(seen).toEqual([scopePrefix]);
+    });
+
+    it('GIVEN a committed opened-after pill WHEN typing tag: THEN the value menu is scoped too', () => {
+        const { engine } = scopedSuggester();
+        const d = deriveSuggestions('tag:', { suggester: engine, dateFieldLabel: 'created', nowMs: NOW_MS, committedPrefix: scopePrefix });
+        expect(d.sugg.items.map(i => i.label)).toEqual(['#week']);
+    });
+
+    it('GIVEN no committed filter WHEN typing # THEN the vault-wide tag list is unchanged', () => {
+        const { engine, seen } = scopedSuggester();
+        const d = deriveSuggestions('#', { suggester: engine, dateFieldLabel: 'created', nowMs: NOW_MS });
+        expect(d.sugg.items.map(i => i.label)).toEqual(['#work', '#week']);
+        expect(d.ghost).toBe('work');
+        expect(seen).toEqual([]);
+    });
+});

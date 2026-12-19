@@ -98,6 +98,63 @@ describe('SuggestEngine — tags', () => {
     });
 });
 
+describe('SuggestEngine — tag scoping via ScopedTagCounts', () => {
+    const scopedApp = () => fakeApp({
+        tags: { '#Meetings': 10, '#meetings/1x1s': 4, '#other': 5 },
+        files: [{ parent: 'Notes' }],
+    });
+    const provider = (result: Map<string, number> | null) => {
+        const seen: string[] = [];
+        const fn = (q: string) => { seen.push(q); return result; };
+        return { fn, seen };
+    };
+
+    const SCOPE = 'opened-after:2026-10-23';
+
+    it('offers only scoped tags, keeps the vault canonical casing, and uses the scoped count', () => {
+        const p = provider(new Map([['meetings', 2]]));
+        const e = new SuggestEngine().build(scopedApp(), undefined, p.fn);
+        const rows = e.listSuggestions('#', 8, SCOPE);
+        expect(rows.map(r => r.value)).toEqual(['Meetings']);
+        expect(rows[0].count).toBe(2);
+        expect(rows[0].accept).toBe('#Meetings');
+    });
+
+    it('scopes tag: completion the same way as #', () => {
+        const p = provider(new Map([['other', 1]]));
+        const e = new SuggestEngine().build(scopedApp(), undefined, p.fn);
+        expect(e.listSuggestions('tag:', 8, SCOPE).map(r => r.value)).toEqual(['other']);
+    });
+
+    it('combines the committed-pill prefix with the editable head as the scope query', () => {
+        const p = provider(new Map([['meetings', 1]]));
+        const e = new SuggestEngine().build(scopedApp(), undefined, p.fn);
+        e.listSuggestions('draft #mee', 8, SCOPE);
+        expect(p.seen).toEqual([`${SCOPE} draft`]);
+    });
+
+    it('falls back to the vault-wide dictionary when the provider returns null', () => {
+        const p = provider(null);
+        const e = new SuggestEngine().build(scopedApp(), undefined, p.fn);
+        expect(e.listSuggestions('#', 8, SCOPE).map(r => r.value)).toEqual(['Meetings', 'other', 'meetings/1x1s']);
+        expect(p.seen).toEqual([SCOPE]);
+    });
+
+    it('returns no rows when the filter scope matches no notes (empty map is authoritative)', () => {
+        const p = provider(new Map());
+        const e = new SuggestEngine().build(scopedApp(), undefined, p.fn);
+        expect(e.listSuggestions('#', 8, SCOPE)).toEqual([]);
+        expect(e.listSuggestions('tag:', 8, SCOPE)).toEqual([]);
+    });
+
+    it('does not call the provider when there is no scope query (bare # at start of input)', () => {
+        const p = provider(new Map([['meetings', 1]]));
+        const e = new SuggestEngine().build(scopedApp(), undefined, p.fn);
+        expect(e.listSuggestions('#', 8)).toHaveLength(3);
+        expect(p.seen).toEqual([]);
+    });
+});
+
 describe('SuggestEngine — paths', () => {
     it('completes to the busiest folder and appends /* so the filter binds', () => {
         const c = C('path:Notes/W');

@@ -47,6 +47,14 @@ export interface SuggestItem extends Completion {
     count: number;
 }
 
+// Optional collaborator injected by the search modal (SearchOrchestrator): tag
+// counts among notes that pass a query's metadata filters, keyed by lowercased
+// tag name without the leading '#'. Returns null when it cannot scope (no
+// filter to narrow by, or the resident frame is not loaded) so the engine falls
+// back to its vault-wide dictionary. An empty map is meaningful — it means the
+// filters match no notes, so no tag could bind.
+export type ScopedTagCounts = (scopeQuery: string) => Map<string, number> | null;
+
 // Frontmatter keys never offered as [key:value] filters. Two residual reasons
 // only: keys with their own operator (tags/aliases), and universal UI/identity
 // machinery that is neither type- nor cardinality-detectable (cssclasses can be
@@ -146,6 +154,9 @@ export class SuggestEngine {
     // the user hasn't typed in the registry (e.g. a bare `due:`), so neither
     // path needs the date key NAMES the blocklist used to carry.
     private dateKeys = new Set<string>();
+    // Per-query tag scoping provider (see ScopedTagCounts). Null in tests and
+    // ad-hoc callers → every tag suggestion comes from the vault-wide dictionary.
+    private scopedTagCounts: ScopedTagCounts | null = null;
 
     // Build all dictionaries from the in-memory metadata cache. Cheap enough to
     // run on every modal open (a single pass over getMarkdownFiles, no I/O), so
@@ -159,7 +170,8 @@ export class SuggestEngine {
     // built from one would always return 0 results — the note was never
     // chunked, so the matcher can never find it. Optional (not required) so
     // existing callers keep working unfiltered; the search modal passes it.
-    build(app: App, settings?: SeekerSettings): this {
+    build(app: App, settings?: SeekerSettings, scopedTagCounts?: ScopedTagCounts): this {
+        this.scopedTagCounts = scopedTagCounts ?? null;
         this.numericKeys = enumerateNumberPropertyNames(app);
         this.dateKeys = new Set(enumerateDatePropertyNames(app).map(k => k.toLowerCase()));
         const cache = app.metadataCache as unknown as { getTags?: () => Record<string, number> };
@@ -363,6 +375,23 @@ export class SuggestEngine {
         return out.slice(0, limit);
     }
 
+    // Tag dictionary for a suggestion query. When the query carries other
+    // filters and the scoped provider answers, intersect the vault-wide
+    // dictionary with the matching notes — keeping its canonical casing and
+    // bindable-tag filter — and replace each count with the scoped note count.
+    // Empty scope map stays empty (the filters admit no notes). null → unfiltered.
+    private tagEntriesFor(scopeQuery: string): Iterable<[string, number]> {
+        if (!scopeQuery || !this.scopedTagCounts) return this.tags;
+        const scoped = this.scopedTagCounts(scopeQuery);
+        if (!scoped) return this.tags;
+        const out = new Map<string, number>();
+        for (const [tag] of this.tags) {
+            const count = scoped.get(tag.toLowerCase());
+            if (count !== undefined) out.set(tag, count);
+        }
+        return out;
+    }
+
     // Top completion for the current input, or null. `atEnd` gates on the caret
     // being at end-of-input (ghost text only makes sense as a trailing suffix).
     complete(value: string, atEnd: boolean): Completion | null {
@@ -424,7 +453,10 @@ export class SuggestEngine {
     // complete(), used to render the pill field's suggestion dropdown. Each row
     // carries the bare `value` to commit into a pill (see SuggestItem). Empty
     // when there's no active filter token (bare word, `[[`, caret not at end).
-    listSuggestions(value: string, limit = 8): SuggestItem[] {
+    // `committedPrefix` is the serialized text of committed filter pills, which
+    // live outside the editable DOM, so tag suggestions can be scoped by the
+    // filters already in force (e.g. `#` after an `opened-after:7d` pill).
+    listSuggestions(value: string, limit = 8, committedPrefix = ''): SuggestItem[] {
         if (!value) return [];
         const t = this.activeToken(value);
         if (!t) return [];
@@ -440,7 +472,8 @@ export class SuggestEngine {
         switch (t.kind) {
             case 'tag': {
                 const sigil = t.sigil ?? '#';
-                return this.topExtensions(this.tags, v => sigil + v, typedTok, limit)
+                const scopeQuery = [committedPrefix.trim(), head.trim()].filter(Boolean).join(' ');
+                return this.topExtensions(this.tagEntriesFor(scopeQuery), v => sigil + v, typedTok, limit)
                     .map(e => item(e.tok, 'tag', e.value, e.count, `${e.value} · ${e.count} notes`));
             }
             case 'path': {
