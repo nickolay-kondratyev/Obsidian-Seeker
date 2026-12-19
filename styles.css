@@ -904,6 +904,13 @@
     background: var(--background-modifier-hover);
     color: var(--text-normal);
 }
+/* Keyboard selection in the resting recents list (↑/↓). Mirrors the selected
+   result row's accent tint; placed after :hover so the selection stays visible
+   when the pointer rests on the selected row. */
+.seeker-recent.is-selected {
+    background: color-mix(in srgb, var(--interactive-accent) 15%, var(--background-primary));
+    color: var(--text-normal);
+}
 .seeker-recent-icon {
     display: flex;
     align-items: center;

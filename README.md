@@ -43,8 +43,8 @@ Inside the search window:
 
 | Key | Action |
 |---|---|
-| `↑` `↓` | Move through results |
-| `Enter` | Open the result |
+| `↑` `↓` | Move through results, or through recent searches when the search box is empty |
+| `Enter` | Open the result, or re-run the selected recent search |
 | `Cmd/Ctrl + Enter` | Open in a new tab (configurable in settings) |
 | `Tab` | Accept the autosuggestion |
 | `Shift + Enter` | Insert a link to the result into the current note |

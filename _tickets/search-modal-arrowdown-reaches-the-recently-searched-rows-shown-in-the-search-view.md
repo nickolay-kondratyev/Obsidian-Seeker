@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-19T18:03:23Z
 id: tid_739_e
 title: "Search modal: ArrowDown reaches the recently searched rows shown in the search view"
-status: open
+status: closed
 deps: [tid_738_e]
 links: []
 created_iso: 2026-12-19T17:38:38Z
-status_updated_iso: 2026-12-19T17:38:38Z
+status_updated_iso: 2026-12-19T18:03:23Z
 type: bug
 priority: 2
 assignee: CC_WITH-nickolaykondratyev

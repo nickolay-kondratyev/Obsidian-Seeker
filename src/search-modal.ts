@@ -222,6 +222,13 @@ interface SeekerResultRow {
     lastReferrer: string;
 }
 
+// A painted recent-search row in the resting state: the row element (for the
+// keyboard highlight) and the query click/Enter re-runs.
+interface RecentSearchRow {
+    el: HTMLElement;
+    query: string;
+}
+
 // The index-state banner the modal renders between the query field and the results.
 // The plugin supplies the copy + tone (index-notice.ts policy); the modal owns the
 // "Open settings" action (where the reindex affordance lives), shown only when the spec
@@ -285,6 +292,12 @@ export class SeekerSearchModal extends Modal {
     // The highlighted row the keyboard model acts on. Driven by ↑/↓ (from the
     // field) and by mouse hover; clamped to the result count on every render.
     private selectedIndex = 0;
+    // Resting-state recent-search rows painted by renderRecents, and the row
+    // the keyboard model has stepped onto (null = nothing selected). Only
+    // navigable while the query is empty (canNavigateRecents); cleared whenever
+    // the rows are torn down or the query becomes non-empty.
+    private recentRows: RecentSearchRow[] = [];
+    private selectedRecent: number | null = null;
     // Infinite-scroll window: `currentResults` holds up to MAX_RESULTS fetched
     // rows, but only the first `shownCount` are materialized as DOM rows. A
     // sentinel at the list's tail, watched by `revealObserver`, grows the window
@@ -607,6 +620,8 @@ export class SeekerSearchModal extends Modal {
         this.sentinelEl = null;
         this.shownCount = 0;
         this.rows = [];
+        this.recentRows = [];
+        this.selectedRecent = null;
         // Drop the banner slot ref before empty() detaches it — defensive hygiene so any
         // stray renderIndexBanner call can never touch an orphaned node. (The banner is a
         // pure signpost now; it's only painted in onOpen, so this is belt-and-suspenders.)
@@ -729,7 +744,10 @@ export class SeekerSearchModal extends Modal {
         // at the old rank (and skew click-log rank telemetry). Same-query
         // re-renders keep the selection (the clamp in renderResults handles a
         // shrunken result count).
-        if (query !== this.lastQuery) this.selectedIndex = 0;
+        if (query !== this.lastQuery) {
+            this.selectedIndex = 0;
+            this.clearRecentSelection();
+        }
         this.lastQuery = query;
         // Indicator + map suppression follow the query as soon as it is typed, not
         // only after the debounce; blank queries clear them.
@@ -873,11 +891,21 @@ export class SeekerSearchModal extends Modal {
     // if typed. The ✕ removes just that row; with only RECENTS_CAP stored there
     // is nothing to backfill, the list simply gets shorter.
     private renderRecents(): void {
+        // State resets live in clearRows (renderResting's first step), so the
+        // repaint starts from a clean mirror and can't point at a row that
+        // changed or vanished.
         const items = this.recents?.list() ?? [];
         if (!this.resultsEl || items.length === 0) return;
-        const box = this.resultsEl.createDiv({ cls: 'seeker-recents' });
+        const box = this.resultsEl.createDiv({
+            cls: 'seeker-recents',
+            attr: { role: 'listbox', 'aria-label': 'Recent searches' },
+        });
         for (const q of items) {
-            const row = box.createDiv({ cls: 'seeker-recent' });
+            const idx = this.recentRows.length;
+            const row = box.createDiv({
+                cls: 'seeker-recent',
+                attr: { role: 'option', 'aria-selected': 'false' },
+            });
             setIcon(row.createSpan({ cls: 'seeker-recent-icon' }), 'history');
             row.createSpan({ cls: 'seeker-recent-text', text: q });
             const remove = row.createSpan({ cls: 'seeker-recent-remove' });
@@ -889,11 +917,24 @@ export class SeekerSearchModal extends Modal {
                 this.renderResting();
                 this.field?.focus(); // the span click blurred the editable
             });
-            row.addEventListener('click', () => {
-                this.field?.focus();
-                this.field?.setQuery(q);
+            row.addEventListener('click', () => this.runRecentSearch(q));
+            // Hover moves the selection, matching result rows: the row under the
+            // pointer is the Enter target, never a stale keyboard highlight.
+            row.addEventListener('mousemove', () => {
+                if (!this.canNavigateRecents() || this.selectedRecent === idx) return;
+                this.selectedRecent = idx;
+                this.applyRecentSelection();
             });
+            this.recentRows.push({ el: row, query: q });
         }
+    }
+
+    // Run a recent-search row's query: focus the field and seed it through
+    // setQuery (the deep-link path), so a serialized `#tag`/`[k:v]` query
+    // re-pills and fires exactly as if typed. Shared by row click and Enter.
+    private runRecentSearch(query: string): void {
+        this.field?.focus();
+        this.field?.setQuery(query);
     }
 
     // Full-replace the results area with a single status line. Resets the row
@@ -1010,6 +1051,9 @@ export class SeekerSearchModal extends Modal {
     private clearRows(): void {
         this.resultMap?.clear();
         this.rows = [];
+        // The recents DOM is emptied below; drop the keyboard model's mirror too.
+        this.recentRows = [];
+        this.selectedRecent = null;
         this.shownCount = 0;
         // empty() will drop the sentinel node too; unobserve + forget it first so
         // the observer isn't left holding a detached element.
@@ -1419,6 +1463,11 @@ export class SeekerSearchModal extends Modal {
     }
 
     private moveSelection(dir: 1 | -1): void {
+        // Resting state: recent searches are the only navigable rows.
+        if (this.canNavigateRecents()) {
+            this.moveRecentSelection(dir);
+            return;
+        }
         if (this.currentResults.length === 0) return;
         const next = Math.min(Math.max(0, this.selectedIndex + dir), this.currentResults.length - 1);
         if (next === this.selectedIndex) return;
@@ -1427,6 +1476,51 @@ export class SeekerSearchModal extends Modal {
         if (next >= this.shownCount) this.revealMore(next + 1);
         this.selectedIndex = next;
         this.applySelection();
+    }
+
+    // ↑/↓ step the visible recent-search rows while the query is empty. The
+    // first ArrowDown lands on the newest row; ArrowUp from no selection enters
+    // from the oldest. Clamps at both edges like result navigation (no wrap).
+    private moveRecentSelection(dir: 1 | -1): void {
+        if (!this.canNavigateRecents()) return;
+        const last = this.recentRows.length - 1;
+        const from = this.selectedRecent;
+        const next = from == null
+            ? (dir === 1 ? 0 : last)
+            : Math.min(Math.max(0, from + dir), last);
+        if (next === from) return;
+        this.selectedRecent = next;
+        this.applyRecentSelection();
+    }
+
+    // Recent rows are keyboard-navigable only in the resting state: query empty,
+    // no result set, and rows painted. Guards against arrowing into stale rows
+    // during the debounce right after typing.
+    private canNavigateRecents(): boolean {
+        return this.lastQuery.trim() === ''
+            && this.currentResults.length === 0
+            && this.recentRows.length > 0;
+    }
+
+    // Drop the recent keyboard highlight (the query became non-empty). The DOM
+    // rows stay until the debounced search repaints, but they are no longer a
+    // keyboard target.
+    private clearRecentSelection(): void {
+        if (this.selectedRecent == null) return;
+        this.selectedRecent = null;
+        this.applyRecentSelection();
+    }
+
+    // Paint the recent-row selection (visible class + ARIA state). The query
+    // field keeps DOM focus; rows are not focusable, the same logical-selection
+    // pattern as keyboard-selected pills. RECENTS_CAP is 3, so every row fits
+    // without a scroll chase.
+    private applyRecentSelection(): void {
+        this.recentRows.forEach((row, i) => {
+            const sel = i === this.selectedRecent;
+            row.el.toggleClass('is-selected', sel);
+            row.el.setAttr('aria-selected', String(sel));
+        });
     }
 
     // Paint the selected row (class; CSS shows its ↵ keycap) and, when `scroll`, keep it in
@@ -1451,6 +1545,12 @@ export class SeekerSearchModal extends Modal {
     }
 
     private openSelected(newTab: boolean): void {
+        // Resting state: Enter re-runs the keyboard-selected recent search (same
+        // effect as clicking its row), not a result (there are none).
+        if (this.canNavigateRecents() && this.selectedRecent != null) {
+            const recent = this.recentRows[this.selectedRecent];
+            if (recent) { this.runRecentSearch(recent.query); return; }
+        }
         const r = this.currentResults[this.selectedIndex];
         if (r) void this.openResult(r, this.selectedIndex + 1, newTab);
     }
