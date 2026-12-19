@@ -76,6 +76,12 @@ const REVEAL_MARGIN_PX = 300;
 // intent is protected by construction, not by this threshold.
 export const TITLE_NAV_COVERAGE_MIN = 0.5;
 
+// Simple-search activation chip copy (shown under the query field only while the
+// current query is a simple search). Leads with what changes for the user: the
+// ordering and that the embedding model was not used.
+export const SIMPLE_SEARCH_INDICATOR_LABEL = 'Simple search';
+export const SIMPLE_SEARCH_INDICATOR_DETAIL = 'Exact matches first, then mentions · embedding model not used';
+
 // Recover the raw [0,1] title coverage from the weighted contribution that
 // enters `final`: title_boost is navTitleBoost·coverage (fusion.ts), so divide
 // the configured weight back out. The Off stage (weight 0) zeroes the
@@ -256,6 +262,11 @@ export class SeekerSearchModal extends Modal {
     // results. Rendered into (empty + refill) so re-renders keep their place; collapses
     // to nothing via `.seeker-banner-slot:empty { display: none }` when there's no banner.
     private bannerSlot: HTMLElement | null = null;
+    // Simple-search activation chip, between the banner slot and the results. Shown
+    // only while the current query is a simple search. `simpleSearchActive` is the
+    // view state (also asserted by the modal tests without DOM); the chip mirrors it.
+    private simpleSearchChip: HTMLElement | null = null;
+    private simpleSearchActive = false;
     // Reusable result rows, reconciled in place across searches so only the
     // text that actually changed repaints — no full teardown means no flicker
     // and no scroll-reset. Indexed positionally: rows[0] is always rank 1.
@@ -463,6 +474,15 @@ export class SeekerSearchModal extends Modal {
         this.bannerSlot = contentEl.createDiv({ cls: 'seeker-banner-slot' });
         this.renderIndexBanner();
 
+        // Simple-search activation chip, shown only for simple-search queries.
+        this.simpleSearchChip = contentEl.createDiv({
+            cls: 'seeker-simple-chip',
+            attr: { role: 'status', 'aria-live': 'polite' },
+        });
+        this.simpleSearchChip.createSpan({ cls: 'seeker-simple-chip-label', text: SIMPLE_SEARCH_INDICATOR_LABEL });
+        this.simpleSearchChip.createSpan({ cls: 'seeker-simple-chip-detail', text: SIMPLE_SEARCH_INDICATOR_DETAIL });
+        this.simpleSearchChip.toggle(this.simpleSearchActive);
+
         // With the result map, the list and the map share a row (.seeker-body);
         // without it the list stays a direct child of the content, exactly as before.
         const mapAvailable = resultMapAvailable({ isMobile: isMobilePlatform(), showResultMap: this.settings.showResultMap });
@@ -484,6 +504,8 @@ export class SeekerSearchModal extends Modal {
                 persistSettings: () => void this.saveSettings?.().catch(e => this.logger.appendError('result-map:save', e).catch(() => {})),
                 focusQuery: () => this.field?.focus(),
             });
+            // A deep-linked simple-search query was classified before the map existed.
+            this.resultMap.setSuppressed(this.simpleSearchActive);
         }
         this.renderEmpty();
 
@@ -589,6 +611,8 @@ export class SeekerSearchModal extends Modal {
         // stray renderIndexBanner call can never touch an orphaned node. (The banner is a
         // pure signpost now; it's only painted in onOpen, so this is belt-and-suspenders.)
         this.bannerSlot = null;
+        this.simpleSearchChip = null;
+        this.simpleSearchActive = false;
         this.contentEl.empty();
     }
 
@@ -707,6 +731,9 @@ export class SeekerSearchModal extends Modal {
         // shrunken result count).
         if (query !== this.lastQuery) this.selectedIndex = 0;
         this.lastQuery = query;
+        // Indicator + map suppression follow the query as soon as it is typed, not
+        // only after the debounce; blank queries clear them.
+        this.syncSimpleSearchView(query);
         // The user is typing → still an active session; (re)arm the settle debounce
         // so catch-up only drains once they pause. Covers both real and cleared
         // queries (clear-then-walk-away should still eventually settle + drain).
@@ -729,8 +756,30 @@ export class SeekerSearchModal extends Modal {
         else this.timer = window.setTimeout(run, DEBOUNCE_MS);
     }
 
+    // Reflect the query kind in the view: the "Simple search" chip and the result
+    // map suppression. Called from scheduleSearch (immediate keystroke feedback)
+    // and runSearch (direct callers such as tests/deep links).
+    private syncSimpleSearchView(query: string): void {
+        this.setSimpleSearchActive(this.orchestrator.isSimpleSearchQuery(query));
+    }
+
+    // The simple-search view state machine. Turning ON shows the chip and
+    // suppresses the map (and its vector loading) so results take the full body
+    // width. Turning OFF restores the map placeholder (the panel drops its
+    // suppressed rows itself) and the chip disappears.
+    private setSimpleSearchActive(active: boolean): void {
+        if (this.simpleSearchActive === active) return;
+        this.simpleSearchActive = active;
+        this.simpleSearchChip?.toggle(active);
+        this.resultMap?.setSuppressed(active);
+    }
+
     private async runSearch(query: string): Promise<void> {
         const id = ++this.currentSearch;
+
+        // Simple-search view: the indicator and map suppression do not wait for
+        // the search or the map; the results list paints on its own.
+        this.syncSimpleSearchView(query);
 
         // Model-free queries (filter-only browse, or a simple search for a
         // configured id) never wait for the model or fail because its load failed.

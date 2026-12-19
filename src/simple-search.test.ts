@@ -214,6 +214,44 @@ describe('GIVEN no rule enables simple search', () => {
     });
 });
 
+describe('GIVEN a simple-search rule configured for a custom field (ticket)', () => {
+    const TICKET = 'PROJ-1';
+    const RULE: DirectMatchRule[] = [{ pattern: '^PROJ-\\d+$', field: 'ticket', simpleSearch: true }];
+    const EXACT = 'Archive/Exact.md';
+    const MENTION = 'Work/Mention.md';
+    const WRONG_FIELD = 'Work/WrongField.md';
+    const PLAIN = 'Work/Plain.md';
+
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NOW_MS);
+        s = new Scenario();
+        await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified: false, directMatchRules: RULE });
+        // Older exact match that also mentions the id in its body: the direct
+        // match must still lead the newer mention rows.
+        s.vault.write(EXACT, `---\nticket: ${TICKET}\n---\nretro notes mention ${TICKET} too\n`, NOW_MS - 10 * ONE_DAY_MS);
+        s.vault.write(MENTION, `follow up on ${TICKET} before Friday\n`, NOW_MS - 3_600_000);
+        // Same id in a different property: mention (property value), not a direct match.
+        s.vault.write(WRONG_FIELD, `---\nid: ${TICKET}\n---\nno mention in this text\n`, NOW_MS - 8 * ONE_DAY_MS);
+        s.vault.write(PLAIN, 'garden notes\n', NOW_MS - 3 * ONE_DAY_MS);
+        await s.coldStart();
+        s.embedder.embedCalls.length = 0;
+    });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN searching the id THEN the configured-field match ranks first exactly once, above every mention', async () => {
+        const { results } = await s.orch.search(TICKET);
+        expect(results.map(r => r.note_path)).toEqual([EXACT, MENTION, WRONG_FIELD, PLAIN]);
+        expect(results[0].directMatch).toEqual({ field: 'ticket', value: TICKET });
+        expect(results[0].mention).toBeUndefined();
+        expect(results.filter(r => r.note_path === EXACT)).toHaveLength(1);
+        const wrongField = results.find(r => r.note_path === WRONG_FIELD);
+        expect(wrongField?.directMatch).toBeUndefined();
+        expect(wrongField?.mention).toBe(TICKET);
+        expect(s.embedder.embedCalls).toEqual([]);
+    });
+});
+
 describe('GIVEN two notes mention the id with the same mtime', () => {
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ['Date'] });

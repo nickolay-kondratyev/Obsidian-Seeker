@@ -8,6 +8,7 @@ import {
     MIN_DEFAULT_MAP_WIDTH_PX,
     MIN_WINDOW_WIDTH_FOR_MAP_PX,
     resultMapAvailable,
+    resultMapChrome,
     resultMapFits,
     resultMapHasGraph,
 } from './result-map-panel';
@@ -40,6 +41,40 @@ describe('resultMapFits', () => {
     it('at the minimum window width the map-showing modal still holds the default list and map', () => {
         const modalWidth = MIN_WINDOW_WIDTH_FOR_MAP_PX * MAP_MODAL_VIEWPORT_SHARE;
         expect(modalWidth).toBeGreaterThanOrEqual(DEFAULT_LIST_WIDTH_PX + MIN_DEFAULT_MAP_WIDTH_PX);
+    });
+});
+
+describe('resultMapChrome', () => {
+    it('shows the map and widens the modal when the window fits and nothing suppresses it', () => {
+        expect(resultMapChrome(true, false)).toEqual({
+            modalWide: true,
+            mapSuppressed: false,
+            mapVisible: true,
+        });
+    });
+
+    it('hides the map when simple search suppresses it while keeping the modal wide', () => {
+        expect(resultMapChrome(true, true)).toEqual({
+            modalWide: true,
+            mapSuppressed: true,
+            mapVisible: false,
+        });
+    });
+
+    it('keeps the narrow modal and hides the map when the window does not fit', () => {
+        expect(resultMapChrome(false, false)).toEqual({
+            modalWide: false,
+            mapSuppressed: false,
+            mapVisible: false,
+        });
+    });
+
+    it('does not mark the modal suppressed when the window does not fit', () => {
+        expect(resultMapChrome(false, true)).toEqual({
+            modalWide: false,
+            mapSuppressed: false,
+            mapVisible: false,
+        });
     });
 });
 

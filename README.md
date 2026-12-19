@@ -106,6 +106,8 @@ Turn on **Simple search** for a rule to answer search queries that are only a ma
 
 All filters (`#tag`, `path:`, dates, `-term`) still apply. With the toggle off, the same query runs hybrid search as before.
 
+While simple search is active, the search window shows a **Simple search** indicator (exact matches first, then mentions — no embedding model) and hides the result map so results use the full width. The map returns for other searches.
+
 ## Image OCR
 
 Seeker can read the text in your images so it turns up in search. It is **on by default**; toggle it under **Settings → Index (advanced) → Index text in images (OCR)**.

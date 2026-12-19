@@ -2,15 +2,21 @@
 // result list (plan: _tickets/plan-desktop-result-cluster-graph-beside-the-search-list.md).
 // The graph itself (loading, painting, tuning popover) is the host-agnostic
 // result-map-graph.ts; this module is its MODAL host: it decides WHEN the map
-// shows (desktop, setting on, window wide enough), widens the modal while it does,
-// adds the list/map divider (result-map-divider.ts), keeps focus in the query
-// field, and re-lays out after a divider drag or window resize. Node index ==
-// result index == list row: the modal owns the selection (its selectedIndex).
+// shows (desktop, setting on, window wide enough, not suppressed by simple
+// search), widens the modal while it does, adds the list/map divider
+// (result-map-divider.ts), keeps focus in the query field, and re-lays out after
+// a divider drag or window resize. Node index == result index == list row: the
+// modal owns the selection (its selectedIndex).
 //
 // The map shows from the moment the modal opens — a placeholder until there are
 // results to draw — and stays through every state in between. WHY-NOT show it
 // only while results are drawn: the centred modal widened and narrowed with it,
 // so the query field and list jumped sideways on every search.
+//
+// Simple search suppresses the map (and its divider and vector loading) so the
+// list takes the full body width. The modal keeps its wide width while the
+// window fits, so switching between simple and hybrid queries never jumps the
+// query field.
 //
 // The pure visibility parts are exported for unit tests; the DOM class is covered
 // by the real-Obsidian e2e.
@@ -55,6 +61,24 @@ export function resultMapFits(windowWidth: number): boolean {
 // instead of fetching vectors for a graph.
 export function resultMapHasGraph(resultCount: number): boolean {
     return resultCount >= MIN_VECTORS_FOR_GRAPH;
+}
+
+// The map's modal chrome: when the window fits, the modal stays wide (and the
+// list fills the body via `.seeker-map-suppressed`) even while simple search
+// suppresses the map — so the query field never jumps between query kinds.
+// `mapVisible` is the only state that draws or vector-loads the map.
+export interface ResultMapChrome {
+    modalWide: boolean;
+    mapSuppressed: boolean;
+    mapVisible: boolean;
+}
+
+export function resultMapChrome(fits: boolean, suppressed: boolean): ResultMapChrome {
+    return {
+        modalWide: fits,
+        mapSuppressed: fits && suppressed,
+        mapVisible: fits && !suppressed,
+    };
 }
 
 // ── panel (DOM): the graph's modal host ─────────────────────────────────────
@@ -102,8 +126,11 @@ export class ResultMapPanel {
     private readonly win: Window;
     // Pending debounced re-layout after a window resize; 0 = none.
     private resizeTimer = 0;
-    // Does the map show (window wide enough)? Null until the first layout.
+    // Does the window fit the map? Null until the first layout.
     private wide: boolean | null = null;
+    // Simple-search suppression: map, divider and vector loading are off; the
+    // modal stays wide so the query field holds still and the list takes the body.
+    private suppressed = false;
     // The results the map currently stands for (empty = placeholder), kept so a
     // resize back above the threshold can redraw them.
     private results: readonly ScoredChunk[] = [];
@@ -150,6 +177,13 @@ export class ResultMapPanel {
     // vectors and layout are ready, or a placeholder when there is nothing to
     // compare. `titles` aligns to `results`.
     show(results: readonly ScoredChunk[], titles: readonly string[]): void {
+        if (this.suppressed) {
+            // Simple-search rows never draw on the map; keep none to restore so
+            // lifting suppression can only show the placeholder until a new search.
+            this.dropResults();
+            this.graph.hide();
+            return;
+        }
         this.results = results;
         this.titles = titles;
         this.render();
@@ -159,6 +193,28 @@ export class ResultMapPanel {
     // showing its placeholder.
     clear(): void {
         this.show([], []);
+    }
+
+    // Hide the map, its divider and vector loading for simple-search results;
+    // restore it (from the stored results) when a non-simple query returns. The
+    // modal keeps its wide width while the window fits (see resultMapChrome).
+    setSuppressed(suppressed: boolean): void {
+        if (this.suppressed === suppressed) return;
+        this.suppressed = suppressed;
+        this.applyChrome();
+        if (suppressed) {
+            // Drop the results and cancel any in-flight vector load too; suppressed
+            // show() keeps none, so unsuppressing can only show the placeholder.
+            this.dropResults();
+            this.graph.hide();
+        } else {
+            this.render();
+        }
+    }
+
+    private dropResults(): void {
+        this.results = [];
+        this.titles = [];
     }
 
     destroy(): void {
@@ -184,13 +240,14 @@ export class ResultMapPanel {
     private applyFit(): void {
         const wide = resultMapFits(this.win.innerWidth);
         if (wide === this.wide) return;
-        this.wide = wide;
         this.setWide(wide);
         this.render();
     }
 
     private render(): void {
-        if (!this.wide) {
+        const chrome = resultMapChrome(this.wide === true, this.suppressed);
+        if (!chrome.mapVisible) {
+            // Suppressed or too narrow: no graph and no vector fetch.
             this.graph.hide();
         } else if (this.results.length === 0) {
             this.graph.showMessage(NO_RESULTS_MESSAGE);
@@ -202,6 +259,13 @@ export class ResultMapPanel {
     }
 
     private setWide(wide: boolean): void {
-        this.modalEl.toggleClass('seeker-has-map', wide);
+        this.wide = wide;
+        this.applyChrome();
+    }
+
+    private applyChrome(): void {
+        const chrome = resultMapChrome(this.wide === true, this.suppressed);
+        this.modalEl.toggleClass('seeker-has-map', chrome.modalWide);
+        this.modalEl.toggleClass('seeker-map-suppressed', chrome.mapSuppressed);
     }
 }

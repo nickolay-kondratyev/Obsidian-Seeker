@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-19T17:52:46Z
 id: tid_738_e
 title: "Simple search UI: activation indicator, full-width results without relevance map, frontmatter match precedence"
-status: open
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-19T17:38:30Z
-status_updated_iso: 2026-12-19T17:38:30Z
+status_updated_iso: 2026-12-19T17:52:46Z
 type: feature
 priority: 2
 assignee: CC_WITH-nickolaykondratyev
