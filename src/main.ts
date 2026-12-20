@@ -582,10 +582,10 @@ export default class SeekerPlugin extends Plugin {
         });
 
         // Scope the search to the active file's folder and below by prefilling
-        // the same editable `path:"<folder>/*"` filter a user could type, so it
-        // rides the existing candidate pre-filter. Any active file type works
-        // (only its parent folder matters); checkCallback hides the command when
-        // nothing is open.
+        // the same `path:"<folder>/*"` filter a user could type (the modal
+        // activates it as a pill), so it rides the existing candidate pre-filter.
+        // Any active file type works (only its parent folder matters);
+        // checkCallback hides the command when nothing is open.
         this.addCommand({
             id: 'search-in-current-folder',
             name: 'Search in current folder',
@@ -597,9 +597,9 @@ export default class SeekerPlugin extends Plugin {
             },
         });
 
-        // "What did I open lately": prefill the same editable `opened-after:` text
-        // a user could type (like the folder command's `path:`). Always available —
-        // they need no active file.
+        // "What did I open lately": prefill the same `opened-after:` filter a
+        // user could type (the modal activates it as a pill, like the folder
+        // command's `path:`). Always available — they need no active file.
         this.addCommand({
             id: 'search-opened-today',
             name: 'Search: opened today',

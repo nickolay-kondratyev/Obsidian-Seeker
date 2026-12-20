@@ -35,7 +35,7 @@ export class CustomSearchCommandsModal extends Modal {
         contentEl.empty();
         contentEl.createEl('p', {
             cls: 'seeker-custom-desc',
-            text: 'Each command opens Search pre-filled with its query. Saved commands appear in the command palette as Search: <name>.',
+            text: 'Each command opens Search with its query pre-filled: filters appear as active pills you can type straight after. Saved commands appear in the command palette as Search: <name>.',
         });
         this.rowsEl = contentEl.createDiv({ cls: 'seeker-custom-rows' });
         const add = contentEl.createEl('button', { cls: 'seeker-custom-add', text: 'Add command' });

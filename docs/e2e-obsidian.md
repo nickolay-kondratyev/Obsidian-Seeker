@@ -51,6 +51,12 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   search icon and the "Folder notes only" row commits the
   `is:folder-note` pill, keeps the folder note, drops the sibling, and leaves the
   typed token in the query.
+- **e1e.** Custom search commands (`src/custom-search-commands-modal.ts` +
+  `src/query-field.ts`): the manager adds a saved `is:folder-note` command, which
+  appears in the palette and opens Search with that filter as an active pill and
+  an empty text field; typing the fixture token straight away (no Space) appends
+  it after the pill and keeps only the folder note. Deleting the row removes the
+  palette command and empties the saved list.
 - **e2.** The desktop result map (`src/result-map-panel.ts` hosting `src/result-map-graph.ts`) draws one node per
   result that has a stored vector (counted via `orchestrator.resultVectors`), and
   ArrowDown moves the highlighted node from the 1st to the 2nd result. Needs the

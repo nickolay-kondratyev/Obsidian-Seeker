@@ -4,8 +4,10 @@
 // A custom command is { id, name, query }. It is persisted in data.json (so it
 // syncs across devices). main.ts registers each usable one as its own command
 // (`custom-search-<id>`, displayed as `Search: <name>`) whose callback opens the
-// search modal with `query` — the same editable pre-fill the built-in
-// "Search: opened today" and "Search in current folder" commands use.
+// search modal with `query` — the same prefill the built-in "Search: opened
+// today" and "Search in current folder" commands use. The modal turns the
+// query's filter tokens into active pills (queryDraftFromString in
+// query-field.ts), so the user can type words straight away.
 //
 // Ids are generated once from the name and kept across renames: Obsidian keys
 // hotkeys by `<pluginId>:<commandId>`, so a stable id keeps a user's hotkey

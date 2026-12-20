@@ -330,15 +330,96 @@ export function pendingCommit(last: string): { op: PillOp; value: string; key?: 
     return null;
 }
 
-// Gate on a value before it may become a pill. after:/before: values must be
-// a date or a relative span (datePillValue); declining the commit leaves the
-// text in the editable instead. is: values must be a known keyword (an unknown
-// one stays text, like an invalid date). tag:/path: stay permissive (tags get the
-// warn-pill state, paths are normalized in commit()).
+// Strip one pair of syntax quotes around a filter value (`path:"My Folder/*"`).
+function stripFilterQuotes(value: string): string {
+    const v = value.trim();
+    return v.length >= 2 && v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1) : v;
+}
+
+// Normalize a token value into the value its pill stores, or null when the token
+// must stay free text. The ONE normalization shared by commit() (typed tokens)
+// and queryDraftFromString() (seeded commands/recents), so a seeded filter
+// commits exactly as the same filter typed by hand does.
+export function pillValueFor(op: PillOp, value: string, nowMs: number): string | null {
+    if (isDateOp(op)) return datePillValue(stripFilterQuotes(value), nowMs);
+    if (op === 'is') return isPillValue(value);
+    if (op === 'path') {
+        // Quoted forms (`path:"My Folder/*"`) strip the syntax quotes so the pill
+        // stores the bare glob; serializePill re-quotes when it has spaces.
+        const bare = stripFilterQuotes(value);
+        // Hand-typed paths get the anchored-glob form the suggestion rows
+        // already emit (suggest.ts appends `/*`): globToRegExp anchors with
+        // ^…$, so a bare `path:Work` would compile to a regex that can never
+        // match "Work/foo.md" — a confident-looking pill that filters
+        // everything out. Values that already carry a glob char are the
+        // user's own pattern and pass through untouched.
+        return /[*?]/.test(bare) ? bare : bare.replace(/\/$/, '') + '/*';
+    }
+    return value;
+}
+
+// Gate on a value before it may become a pill. after:/before compound values
+// must be a date or a relative span; is: values must be a known keyword. An
+// invalid value stays text in the editable instead.
 export function canCommit(op: PillOp, value: string, nowMs: number): boolean {
-    if (isDateOp(op)) return datePillValue(value, nowMs) !== null;
-    if (op === 'is') return isPillValue(value) !== null;
-    return true;
+    return pillValueFor(op, value, nowMs) !== null;
+}
+
+// Split a raw query into whitespace-delimited tokens while keeping quoted
+// values (`path:"My Folder/*"`) and bracketed property filters (`[place:New
+// York]`) intact — the two filter forms whose values may contain spaces. A
+// `[[wikilink]]` is left to normal word splitting.
+function tokenizeQuery(raw: string): string[] {
+    const tokens: string[] = [];
+    let i = 0;
+    while (i < raw.length) {
+        if (/\s/.test(raw[i])) {
+            i++;
+            continue;
+        }
+        const start = i;
+        if (raw[i] === '[' && raw[i + 1] !== '[') {
+            const close = raw.indexOf(']', i + 1);
+            if (close >= 0) {
+                tokens.push(raw.slice(start, close + 1));
+                i = close + 1;
+                continue;
+            }
+        }
+        let inQuotes = false;
+        while (i < raw.length && (inQuotes || !/\s/.test(raw[i]))) {
+            if (raw[i] === '"') inQuotes = !inQuotes;
+            i++;
+        }
+        tokens.push(raw.slice(start, i));
+    }
+    return tokens;
+}
+
+// Inverse of the field's serialization: split a raw query string into the
+// filter pills it contains (recognized by the same pendingCommit + pillValueFor
+// rules a typed Space/Enter commit uses) and the remaining free text. A seeded
+// query (custom command, deep link, recent search) therefore comes up with its
+// filters already active as pills, leaving the editable for words the user
+// types straight away. Tokens that would not commit when typed (`after:lastweek`,
+// an unknown `is:` value) stay text. With no pills, the raw text is returned
+// trimmed, preserving it byte-for-byte apart from surrounding whitespace.
+export function queryDraftFromString(raw: string, nowMs: number): { text: string; tokens: PillToken[] } {
+    let tokens: PillToken[] = [];
+    const rest: string[] = [];
+    for (const token of tokenizeQuery(raw)) {
+        const pc = pendingCommit(token);
+        if (pc) {
+            const value = pillValueFor(pc.op, pc.value, nowMs);
+            if (value !== null) {
+                tokens = withPill(tokens, { op: pc.op, value, key: pc.key });
+                continue;
+            }
+        }
+        rest.push(token);
+    }
+    if (tokens.length === 0) return { text: raw.trim(), tokens: [] };
+    return { text: rest.join(' '), tokens };
 }
 
 // The editable's text once the partial that produced an `op` pill is stripped.
@@ -774,19 +855,21 @@ export class PillQueryField {
         this.magEl.toggleClass('is-ready', ready);
     }
 
-    // Seed the field from a raw query string (an obsidian://seeker?query= deep
-    // link). The field is a VIEW over a query string (see the class header), so
-    // the simplest correct seed is to drop the text into the uncontrolled
-    // editable and re-derive: getQueryString() then returns it verbatim, and the
-    // search pipeline re-parses inline filters (#tag, path:, [k:v], dates) from
-    // the string regardless of whether they render as pills — so results match
-    // typing it by hand. Pills then form as the user edits. Writing textContent
-    // directly mirrors accept()/commit(); refresh() emits onQueryChange, which is
-    // what schedules the search.
+    // Seed the field from a raw query string (a custom command, built-in
+    // prefill, obsidian://seeker?query= deep link, or recent search). Recognized
+    // filters become committed pills and the remaining words stay in the
+    // uncontrolled editable (see queryDraftFromString), so a filter-only seed
+    // leaves the editable empty — typing starts straight after the pill with no
+    // separating Space. A trailing space after leftover words gives the same
+    // typing-readiness (getQueryString trims it, so the search sees the same
+    // query). Writing textContent directly mirrors accept()/commit(); refresh()
+    // emits onQueryChange, which is what schedules the search.
     setQuery(raw: string): void {
-        this.tokens = [];
+        const draft = queryDraftFromString(raw, Date.now());
+        this.tokens = draft.tokens;
+        this.selectedPill = null;
         this.renderPills();
-        this.editEl.textContent = raw;
+        this.editEl.textContent = draft.text ? `${draft.text} ` : '';
         caretToEnd(this.editEl);
         this.refresh();
     }
@@ -883,19 +966,9 @@ export class PillQueryField {
     // Commit a finished `op:value` into a pill: strip the trailing token from
     // the editable, append the pill, re-render.
     private commit(op: PillOp, value: string, key?: string): void {
-        if (!canCommit(op, value, Date.now())) return;
-        // A relative span commits as its absolute date (see datePillValue).
-        if (isDateOp(op)) value = datePillValue(value, Date.now()) as string;
-        if (op === 'is') value = isPillValue(value) as string; // canCommit checked it
-        // Hand-typed paths get the anchored-glob form the suggestion rows
-        // already emit (suggest.ts appends `/*`): globToRegExp anchors with
-        // ^…$, so a bare `path:Work` would compile to a regex that can never
-        // match "Work/foo.md" — a confident-looking pill that filters
-        // everything out. Values that already carry a glob char are the
-        // user's own pattern and pass through untouched.
-        if (op === 'path' && !/[*?]/.test(value)) {
-            value = value.replace(/\/$/, '') + '/*';
-        }
+        const normalized = pillValueFor(op, value, Date.now());
+        if (normalized === null) return;
+        value = normalized;
         this.editEl.textContent = textWithoutCommittedPartial(this.readText(), op);
         caretToEnd(this.editEl);
         this.tokens = withPill(this.tokens, { op, value, key });
@@ -1196,6 +1269,11 @@ export class PillQueryField {
             pill.createSpan({ cls: 'seeker-pill-v', text: t.value });
             const x = pill.createEl('button', { cls: 'seeker-pill-x', text: '×' });
             x.setAttr('aria-label', 'remove filter');
+            // Pointer affordance only: Obsidian's Modal.open() focuses the FIRST
+            // focusable element in the modal, and a seeded pill sits before the
+            // editable — tabbable here would steal focus from the query field on
+            // open. Keyboard removal is ←/→ pill selection + Backspace/Delete.
+            x.tabIndex = -1;
             x.addEventListener('mousedown', e => e.preventDefault());
             x.addEventListener('click', () => this.removeToken(i));
             this.fieldEl.insertBefore(pill, editWrap);

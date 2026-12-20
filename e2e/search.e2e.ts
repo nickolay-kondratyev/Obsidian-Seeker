@@ -364,9 +364,9 @@ test("e1c. filter menu: clicking the search icon and picking \"Folder notes only
 const CUSTOM_SEARCHES_COMMAND_ID = `${PLUGIN_ID}:custom-searches`;
 const CUSTOM_SEARCH_COMMAND_NAME = "E2e custom";
 const CUSTOM_SEARCH_COMMAND_ID = `${PLUGIN_ID}:custom-search-e2e-custom`;
-const CUSTOM_SEARCH_QUERY = `${FOLDER_NOTE_TOKEN} is:folder-note`;
+const CUSTOM_SEARCH_QUERY = "is:folder-note";
 
-test("e1e. custom search commands: the manager adds and deletes a palette command that opens Search pre-filled", async ({}, testInfo) => {
+test("e1e. custom search commands: the manager adds and deletes a palette command whose filter opens as an active pill, ready for typing", async ({}, testInfo) => {
 	const folderNoteTitle = titleOf(FOLDER_NOTE_NOTES.folderNote);
 	const siblingTitle = titleOf(FOLDER_NOTE_NOTES.sibling);
 	// GIVEN the manager is opened from its palette command
@@ -401,16 +401,20 @@ test("e1e. custom search commands: the manager adds and deletes a palette comman
 			}, PLUGIN_ID),
 		)
 		.toEqual([{ id: "e2e-custom", name: CUSTOM_SEARCH_COMMAND_NAME, query: CUSTOM_SEARCH_QUERY }]);
-	// AND running the custom command opens Search pre-filled and filtered by its query
+	// AND running the custom command opens Search with its filter pre-activated
 	await harness.runCommand(CUSTOM_SEARCH_COMMAND_ID);
 	await expect(page.locator(SEEKER_DOM.modal)).toBeVisible();
 	try {
-		await expect(page.locator(SEEKER_DOM.edit)).toHaveText(new RegExp(`${FOLDER_NOTE_TOKEN}.*is:folder-note`));
+		await expect(page.locator(SEEKER_DOM.isPill)).toBeVisible();
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("");
+		await expectResultsToShow([folderNoteTitle], [siblingTitle]);
+		// AND typing straight away (no leading Space) appends words after the pill
+		await page.keyboard.type(FOLDER_NOTE_TOKEN);
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText(new RegExp(FOLDER_NOTE_TOKEN));
 		await expectResultsToShow([folderNoteTitle], [siblingTitle]);
 	} finally {
-		// The pre-filled query leaves the suggestion menu open, so the first Escape
-		// only dismisses it; the second closes the modal.
-		await page.keyboard.press("Escape");
+		// The filter is a committed pill and the seeded text ends in a space, so
+		// no suggestion menu is open: one Escape closes the modal.
 		await page.keyboard.press("Escape");
 		await expect(page.locator(SEEKER_DOM.modal)).toBeHidden();
 	}

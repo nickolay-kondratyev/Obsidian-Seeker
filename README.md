@@ -34,15 +34,15 @@ The first index downloads the embedding model once per device (see [Network use]
 | Command | What it does |
 |---|---|
 | **Search** | Search the whole vault. |
-| **Search in current folder** | Search only the active note's folder and its subfolders. Opens search pre-filled with an editable `path:"Folder/*"` filter; delete it to search the whole vault again. |
-| **Search: opened today** | List the notes you opened today (on any of your devices), most recent first. Opens search pre-filled with an editable `opened-after:0d` filter; type words after it to search within them. |
+| **Search in current folder** | Search only the active note's folder and its subfolders. Opens search with the folder pre-activated as a `path:"Folder/*"` filter pill you can remove; type words straight after it. |
+| **Search: opened today** | List the notes you opened today (on any of your devices), most recent first. Opens search with `opened-after:0d` pre-activated as a filter pill; type words straight away to search within them. |
 | **Search: opened in last 7 days** | Same, for today and the 7 days before it (`opened-after:7d`). |
 | **Custom search commands** | Create your own saved searches — see [below](#custom-search-commands). |
 | **Open similar notes** | Open the Similar notes panel in the right sidebar. Running it again brings the panel forward. |
 
 ### Custom search commands
 
-Run **Custom search commands** from the command palette (or open **Settings → Seeker → Commands** and click **Manage commands**). Give a command a name and a query — words, filters, or both — and save it. Each saved command appears in the palette as **Search: \<name\>** and opens the search window pre-filled with its query, ready to edit or run.
+Run **Custom search commands** from the command palette (or open **Settings → Seeker → Commands** and click **Manage commands**). Give a command a name and a query — words, filters, or both — and save it. Each saved command appears in the palette as **Search: \<name\>** and opens the search window with its filters already active as pills and any words pre-filled — type straight away to add to the query.
 
 | Name | Query | What it finds |
 |---|---|---|

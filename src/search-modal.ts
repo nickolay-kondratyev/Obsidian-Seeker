@@ -479,10 +479,11 @@ export class SeekerSearchModal extends Modal {
         }, dateFieldLabel);
         this.field.focus();
 
-        // Seed from a deep link (obsidian://seeker?query=…). setQuery emits the
-        // field's onQueryChange, which routes through scheduleSearch — the exact
-        // path a keystroke takes, so cold-start gating and inline filters behave
-        // identically to typing it by hand.
+        // Seed from a custom command / built-in prefill / deep link
+        // (obsidian://seeker?query=…). setQuery re-activates recognized filters
+        // as pills and emits onQueryChange, which routes through scheduleSearch —
+        // the exact path a keystroke takes, so cold-start gating and inline
+        // filters behave identically to typing it by hand.
         if (this.initialQuery.trim()) this.field.setQuery(this.initialQuery);
 
         // Version-stale banner slot, fixed between the field and the results. Empty (and

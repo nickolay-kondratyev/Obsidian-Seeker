@@ -4,11 +4,11 @@
 // cover only the extracted pure logic, not rendering.
 
 import { describe, it, expect } from 'vitest';
-import { propPillNumericError, datePillValue, datePresets, relativeSpanHint, matchingOps, operatorHint, openedAfterPresets, serializePill, pendingCommit, canCommit, isValueSuggestions, withPill, type PillToken } from './query-field';
+import { propPillNumericError, datePillValue, datePresets, relativeSpanHint, matchingOps, operatorHint, openedAfterPresets, serializePill, pendingCommit, canCommit, pillValueFor, queryDraftFromString, isValueSuggestions, withPill, type PillToken } from './query-field';
 import { parseQuery } from './query-parser';
 import { applyFilterMenuPick, deriveSuggestions, filterMenuRows, menuOwnsKeys, textWithoutCommittedPartial, toggleFilterMenu, type DeriveContext, type FilterMenuRow, type QueryDraft, type SuggestState } from './query-field';
 import { SuggestEngine } from './suggest';
-import type { SeekerSettings } from './types';
+import type { FilterContext, SeekerSettings } from './types';
 
 describe('propPillNumericError (audit R2 #10)', () => {
     const numericKeys = new Set(['price']);
@@ -139,6 +139,119 @@ describe('serializePill — an opened-after: pill round-trips through the parser
     it('a committed opened-after pill re-parses as the same opened-after bound', () => {
         const value = openedAfterPresets(NOW_MS)[0].value;
         expect(parseQuery(serializePill({ op: 'opened-after', value })).filters!.openedAfter).toBe(value);
+    });
+});
+
+describe('queryDraftFromString — a seeded query pre-activates its filters as pills', () => {
+    const parseCtx = (): FilterContext => ({
+        dateField: { key: 'created', createdProp: 'created' },
+        nowMs: NOW_MS,
+        numericKeys: new Set(['price']),
+    });
+    const reserialize = (draft: { text: string; tokens: readonly PillToken[] }): string =>
+        [...draft.tokens.map(serializePill), draft.text].filter(Boolean).join(' ');
+
+    it('GIVEN a filter-only opened-after:1d command WHEN seeded THEN it becomes one pill and leaves the text empty', () => {
+        expect(queryDraftFromString('opened-after:1d', NOW_MS)).toEqual({
+            text: '',
+            tokens: [{ op: 'opened-after', value: '2026-10-29' }],
+        });
+    });
+
+    it('GIVEN a quoted path with spaces WHEN seeded THEN the pill stores the bare glob and re-serializes quoted', () => {
+        const draft = queryDraftFromString('path:"Notes/My Work/*"', NOW_MS);
+        expect(draft).toEqual({ text: '', tokens: [{ op: 'path', value: 'Notes/My Work/*' }] });
+        expect(serializePill(draft.tokens[0])).toBe('path:"Notes/My Work/*"');
+        expect(parseQuery(serializePill(draft.tokens[0]), parseCtx()).filters!.includePaths).toEqual(['Notes/My Work/*']);
+    });
+
+    it('GIVEN a bare folder path WHEN seeded THEN it is anchored as a subtree glob like a typed commit', () => {
+        expect(queryDraftFromString('path:Work', NOW_MS).tokens).toEqual([{ op: 'path', value: 'Work/*' }]);
+    });
+
+    it('GIVEN a bracket filter and a negated word WHEN seeded THEN the bracket is a pill and the word stays text', () => {
+        expect(queryDraftFromString('[status:draft] -done', NOW_MS)).toEqual({
+            text: '-done',
+            tokens: [{ op: 'prop', key: 'status', value: 'draft' }],
+        });
+    });
+
+    it('GIVEN a bracket filter whose value has spaces WHEN seeded THEN the whole bracket stays one pill', () => {
+        expect(queryDraftFromString('[place: New York]', NOW_MS)).toEqual({
+            text: '',
+            tokens: [{ op: 'prop', key: 'place', value: 'New York' }],
+        });
+    });
+
+    it('GIVEN words before and after filters WHEN seeded THEN only the words remain text', () => {
+        expect(queryDraftFromString('recent meeting tag:#meeting after:7d notes', NOW_MS)).toEqual({
+            text: 'recent meeting notes',
+            tokens: [
+                { op: 'tag', value: '#meeting' },
+                { op: 'after', value: '2026-10-23' },
+            ],
+        });
+    });
+
+    it('GIVEN an is: pill already present twice WHEN seeded THEN only one is pill survives', () => {
+        expect(queryDraftFromString('is:folder-note is:Folder-Note', NOW_MS).tokens).toEqual([
+            { op: 'is', value: 'folder-note' },
+        ]);
+    });
+
+    it('GIVEN tokens that would not commit WHEN seeded THEN they stay free text unchanged', () => {
+        expect(queryDraftFromString('after:lastweek is:banana', NOW_MS)).toEqual({
+            text: 'after:lastweek is:banana',
+            tokens: [],
+        });
+    });
+
+    it('GIVEN a text-only query WHEN seeded THEN its interior spacing is preserved', () => {
+        expect(queryDraftFromString('  roadmap   deep work  ', NOW_MS)).toEqual({
+            text: 'roadmap   deep work',
+            tokens: [],
+        });
+    });
+
+    it('GIVEN a wikilink word sequence WHEN seeded THEN it stays free text', () => {
+        expect(queryDraftFromString('see [[My Note]]', NOW_MS)).toEqual({
+            text: 'see [[My Note]]',
+            tokens: [],
+        });
+    });
+
+    it.each([
+        'opened-after:1d',
+        'after:7d',
+        'before:2w',
+        'path:"Work/*"',
+        'path:"Notes/My Work/*"',
+        '[status:draft] -done',
+        '[price>50]',
+        'tag:#meeting after:7d',
+        'is:folder-note',
+        'tag:#project path:"Work/*" roadmap',
+        '#project opened-after:7d',
+    ])('GIVEN %s WHEN hydrated and re-serialized THEN the parser sees the same query', raw => {
+        const draft = queryDraftFromString(raw, NOW_MS);
+        expect(draft.tokens.length).toBeGreaterThan(0);
+        expect(parseQuery(reserialize(draft), parseCtx())).toEqual(parseQuery(raw, parseCtx()));
+    });
+});
+
+describe('pillValueFor — shared typed/seed value normalization', () => {
+    it('strips syntax quotes from a quoted path and re-quotes only via serializePill', () => {
+        expect(pillValueFor('path', '"Work/*"', NOW_MS)).toBe('Work/*');
+        expect(pillValueFor('path', '"My Folder/*"', NOW_MS)).toBe('My Folder/*');
+    });
+
+    it('resolves a quoted relative date span', () => {
+        expect(pillValueFor('opened-after', '"7d"', NOW_MS)).toBe('2026-10-23');
+    });
+
+    it('rejects an invalid date and an unknown is: value', () => {
+        expect(pillValueFor('after', 'lastweek', NOW_MS)).toBeNull();
+        expect(pillValueFor('is', 'banana', NOW_MS)).toBeNull();
     });
 });
 

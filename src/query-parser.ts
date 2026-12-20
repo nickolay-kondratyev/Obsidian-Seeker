@@ -527,9 +527,11 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
 }
 
 // Prefills of the "Search: opened today" / "Search: opened in last 7 days"
-// commands (main.ts): editable `opened-after:` text, like folderScopeQuery's
-// `path:`. Relative spans, so each search resolves them against its own clock:
-// `0d` = today (local midnight), `7d` = today plus the 7 days before it.
+// commands (main.ts), like folderScopeQuery's `path:`: the modal activates the
+// token as a pill (queryDraftFromString in query-field.ts). Relative spans, so
+// each search resolves them against its own clock: `0d` = today (local
+// midnight), `7d` = today plus the 7 days before it. The trailing space is
+// harmless and keeps the string a valid prefill where shown as raw text.
 export const OPENED_TODAY_QUERY = 'opened-after:0d ';
 export const OPENED_LAST_7_DAYS_QUERY = 'opened-after:7d ';
 
@@ -537,9 +539,10 @@ export const OPENED_LAST_7_DAYS_QUERY = 'opened-after:7d ';
  * Query prefix that scopes a search to `folderPath` and everything below it —
  * the "Search in current folder" command's prefill. Emits the same
  * `path:"<folder>/*"` form the folder autosuggest does (suggest.ts), always
- * quoted so folder names with spaces parse, with a trailing space so the user
- * types their query straight after it. The vault root (`''`/`'/'`) returns
- * `''`: the whole vault IS "this folder and below", so no filter is needed.
+ * quoted so folder names with spaces parse; the modal activates it as a pill
+ * (queryDraftFromString in query-field.ts) so the user types words straight
+ * after it. The vault root (`''`/`'/'`) returns `''`: the whole vault IS "this
+ * folder and below", so no filter is needed.
  *
  * Known ceiling (shared by every `path:` filter, not specific to this helper):
  * compileMatcher's `*\/pattern` suffix fallback means `path:"Projects/*"` also
