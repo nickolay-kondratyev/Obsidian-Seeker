@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-20T15:43:22Z
 id: tid_912_e
 title: "Folder shorthand filters and folder aliases"
-status: in_progress
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-20T15:28:41Z
-status_updated_iso: 2026-12-20T15:28:45Z
+status_updated_iso: 2026-12-20T15:43:22Z
 type: feature
 priority: 2
 assignee: CC_WITH-nickolaykondratyev
