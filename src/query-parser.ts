@@ -68,7 +68,7 @@
 import type { ChunkMeta, QueryFilters, FilterContext, RecencyKeyChoice } from './types';
 import { parseDateMs } from './fusion';
 import { toBindForm } from './prop-normalize';
-import { compileFolderSegments, isNoteUnderFolderSegments, expandFolderTerms } from './folder-filter';
+import { compileFolderSegments, isNoteUnderFolderSegments, expandFolderTerms, FOLDER_SHORTHAND_SRC } from './folder-filter';
 
 // Shared query-side tokenizer for `-term` negation (see tokenizeForMatch
 // below): the same seekerTokenize + processQueryTerm pipeline BM25 itself uses
@@ -148,7 +148,7 @@ const INLINE_FILTER_RE = new RegExp(
     `|before:(?<dbefore>"[^"]+"|\\S+)` +
     `|is:(?<isval>\\S+)` +
     `|\\.(?<ftype>[\\p{L}\\p{N}]+)(?=\\s|$)` +
-    `|(?<folder>(?:[^\\s/\\\\:*?"<>|\\[\\]]+/)+)(?=\\s|$)` +
+    `|(?<folder>(?!-)${FOLDER_SHORTHAND_SRC})(?=\\s|$)` +
     `|#(?<thash>${TAG_RUN}))`,
     'gu',
 );

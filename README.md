@@ -112,7 +112,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 
 ### Folder shortcuts and aliases
 
-Type a folder word ending in `/` to show only notes under that folder: `parsing/` matches `parsing/a.md`, `parsing/sub/a.md` and `Projects/parsing/a.md`, but not `myparsing/a.md` or a root file `parsing.md`. A nested path like `projects/parsing/` matches only notes under that contiguous folder path, at any depth. Capitals don't matter, and typing several folder words shows notes under any of them. The word is removed from the search text and combines with your other filters.
+Type a folder word ending in `/` to show only notes under that folder: `parsing/` matches `parsing/a.md`, `parsing/sub/a.md` and `Projects/parsing/a.md`, but not `myparsing/a.md` or a root file `parsing.md`. A nested path like `projects/parsing/` matches only notes under that contiguous folder path, at any depth. Capitals don't matter, and typing several folder words shows notes under any of them. The word is removed from the search text and combines with your other filters. Once committed (Space, or Enter on desktop), it shows as a removable pill in the search box, so an active folder filter is visible and can be removed with one click.
 
 Under **Settings → Seeker → Folder aliases** you can map a short folder word to another folder. With `cth/` → `comm-to-human/`, typing `cth/` matches notes under both `cth/` and `comm-to-human/`. Aliases can point at other aliases. Typing the target folder (`comm-to-human/`) matches only that folder. Folder names with spaces cannot be typed as one word: add an alias for them (e.g. `dn/` → `Daily notes/`) or use `path:"Daily notes/*"`.
 

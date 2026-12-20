@@ -1364,6 +1364,20 @@ describe('parseQuery / folder shorthand', () => {
         expect(filters!.includeFolders).toEqual(['comm-to-human']);
     });
 
+    it('GIVEN a #-prefixed shorthand with a matching alias WHEN parsed THEN it binds as a folder term, not a tag', () => {
+        const aliases: FolderAlias[] = [{ alias: '#cth/', folder: 'comm-to-human/' }];
+        const { cleanedQuery, filters } = parseQuery('#cth/', ctx([], aliases));
+        expect(cleanedQuery).toBe('');
+        expect(filters!.tags).toBeNull();
+        expect(filters!.includeFolders).toEqual(['#cth', 'comm-to-human']);
+    });
+
+    it('GIVEN a leading-dash shorthand whose negated term has no match tokens WHEN parsed THEN it stays plain text', () => {
+        const { cleanedQuery, filters } = parseQuery('-the/');
+        expect(filters).toBeNull();
+        expect(cleanedQuery).toBe('-the/');
+    });
+
     it('URL stays plain text', () => {
         const { cleanedQuery, filters } = parseQuery('https://example.com/');
         expect(filters).toBeNull();

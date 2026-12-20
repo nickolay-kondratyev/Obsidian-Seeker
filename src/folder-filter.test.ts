@@ -8,6 +8,7 @@ import {
     folderAliasesFromPersisted,
     folderAliasError,
     expandFolderTerms,
+    folderShorthandPath,
     isNoteUnderAnyFolder,
     type FolderAlias,
 } from './folder-filter';
@@ -73,12 +74,38 @@ describe('folderAliasError', () => {
         expect(folderAliasError({ alias: 'Daily Notes/', folder: 'Journal/' })).not.toBeNull();
         expect(folderAliasError({ alias: 'a//b/', folder: 'Journal/' })).not.toBeNull();
         expect(folderAliasError({ alias: '-cth/', folder: 'Journal/' })).not.toBeNull();
-        expect(folderAliasError({ alias: '#cth/', folder: 'Journal/' })).not.toBeNull();
         expect(folderAliasError({ alias: 'cth?/', folder: 'Journal/' })).not.toBeNull();
+    });
+
+    it('GIVEN a leading # folder word THEN it is valid (the parser matches folder shorthand before #tag)', () => {
+        expect(folderAliasError({ alias: '#cth/', folder: 'Journal/' })).toBeNull();
     });
 
     it('GIVEN a target folder with spaces THEN the row is valid', () => {
         expect(folderAliasError({ alias: 'dn/', folder: 'Daily Notes/' })).toBeNull();
+    });
+});
+
+describe('folderShorthandPath', () => {
+    it('GIVEN a folder shorthand word ending in / WHEN parsed THEN it returns the normalized folder path', () => {
+        expect(folderShorthandPath('parsing/')).toBe('parsing');
+        expect(folderShorthandPath('projects/parsing/')).toBe('projects/parsing');
+        expect(folderShorthandPath('Projects/Parsing/')).toBe('Projects/Parsing');
+        expect(folderShorthandPath('#cth/')).toBe('#cth');
+        expect(folderShorthandPath('.md/')).toBe('.md');
+    });
+
+    it('GIVEN a token the parser leaves as text or negates WHEN parsed THEN it returns null', () => {
+        expect(folderShorthandPath('parsing')).toBeNull();
+        expect(folderShorthandPath('/parsing/')).toBeNull();
+        expect(folderShorthandPath('parsing//')).toBeNull();
+        expect(folderShorthandPath('a//b/')).toBeNull();
+        expect(folderShorthandPath('-parsing/')).toBeNull();
+        expect(folderShorthandPath('https://example.com/')).toBeNull();
+        expect(folderShorthandPath('a b/')).toBeNull();
+        expect(folderShorthandPath('a?/')).toBeNull();
+        expect(folderShorthandPath('')).toBeNull();
+        expect(folderShorthandPath('/')).toBeNull();
     });
 });
 

@@ -142,6 +142,62 @@ describe('serializePill — an opened-after: pill round-trips through the parser
     });
 });
 
+describe('folder shorthand pills', () => {
+    it('GIVEN a standalone folder word ending in / WHEN pendingCommit runs THEN it returns a folder pill token', () => {
+        expect(pendingCommit('parsing/')).toEqual({ op: 'folder', value: 'parsing/' });
+        expect(pendingCommit('projects/parsing/')).toEqual({ op: 'folder', value: 'projects/parsing/' });
+        expect(pendingCommit('#cth/')).toEqual({ op: 'folder', value: '#cth/' });
+    });
+
+    it('GIVEN an invalid or negated token WHEN pendingCommit runs THEN it returns null', () => {
+        expect(pendingCommit('a/b')).toBeNull();
+        expect(pendingCommit('https://example.com/')).toBeNull();
+        expect(pendingCommit('-parsing/')).toBeNull();
+        expect(pendingCommit('a//b/')).toBeNull();
+    });
+
+    it('GIVEN a folder token WHEN pillValueFor runs THEN it normalizes to the bare path', () => {
+        expect(pillValueFor('folder', 'parsing/', NOW_MS)).toBe('parsing');
+        expect(pillValueFor('folder', 'a/b', NOW_MS)).toBeNull();
+        expect(canCommit('folder', 'parsing/', NOW_MS)).toBe(true);
+        expect(canCommit('folder', 'a/b', NOW_MS)).toBe(false);
+    });
+
+    it('GIVEN a folder pill WHEN serializePill runs THEN it restores the trailing slash', () => {
+        expect(serializePill({ op: 'folder', value: 'parsing' })).toBe('parsing/');
+        expect(serializePill({ op: 'folder', value: 'projects/parsing' })).toBe('projects/parsing/');
+    });
+
+    it('GIVEN a folder pill WHEN parseQuery reads its serialized form THEN includeFolders carries the normalized path', () => {
+        const parsed = parseQuery(serializePill({ op: 'folder', value: 'projects/parsing' }));
+        expect(parsed.cleanedQuery).toBe('');
+        expect(parsed.filters!.includeFolders).toEqual(['projects/parsing']);
+    });
+
+    it('GIVEN a seeded folder shorthand query WHEN queryDraftFromString runs THEN it pre-activates a folder pill', () => {
+        expect(queryDraftFromString('parsing/ notebook', NOW_MS)).toEqual({
+            text: 'notebook',
+            tokens: [{ op: 'folder', value: 'parsing' }],
+        });
+        expect(queryDraftFromString('projects/parsing/', NOW_MS)).toEqual({
+            text: '',
+            tokens: [{ op: 'folder', value: 'projects/parsing' }],
+        });
+    });
+
+    it('GIVEN a vault tag extending a #-prefixed folder word WHEN typing #cth/ THEN no tag suggestion hijacks the folder pill', () => {
+        const suggester = {
+            listSuggestions: () => [{
+                accept: '#cth/foo', ghost: 'foo', kind: 'tag', label: 'cth/foo · 1 notes', value: 'cth/foo', count: 1,
+            }],
+            isNumericKey: () => false,
+        } as unknown as SuggestEngine;
+        const d = deriveSuggestions('#cth/', { suggester, dateFieldLabel: 'created', nowMs: NOW_MS });
+        expect(d.sugg.open).toBe(false);
+        expect(d.ghost).toBe('');
+    });
+});
+
 describe('queryDraftFromString — a seeded query pre-activates its filters as pills', () => {
     const parseCtx = (): FilterContext => ({
         dateField: { key: 'created', createdProp: 'created' },
@@ -206,6 +262,13 @@ describe('queryDraftFromString — a seeded query pre-activates its filters as p
         });
     });
 
+    it('GIVEN a bracket filter abutting a folder word WHEN seeded THEN the parser sees the same query', () => {
+        const raw = '[status:draft]parsing/';
+        const draft = queryDraftFromString(raw, NOW_MS);
+        expect(draft).toEqual({ text: raw, tokens: [] });
+        expect(parseQuery(draft.text, parseCtx())).toEqual(parseQuery(raw, parseCtx()));
+    });
+
     it('GIVEN a text-only query WHEN seeded THEN its interior spacing is preserved', () => {
         expect(queryDraftFromString('  roadmap   deep work  ', NOW_MS)).toEqual({
             text: 'roadmap   deep work',
@@ -232,6 +295,9 @@ describe('queryDraftFromString — a seeded query pre-activates its filters as p
         'is:folder-note',
         'tag:#project path:"Work/*" roadmap',
         '#project opened-after:7d',
+        'parsing/',
+        'projects/parsing/ notebook',
+        '#cth/',
     ])('GIVEN %s WHEN hydrated and re-serialized THEN the parser sees the same query', raw => {
         const draft = queryDraftFromString(raw, NOW_MS);
         expect(draft.tokens.length).toBeGreaterThan(0);

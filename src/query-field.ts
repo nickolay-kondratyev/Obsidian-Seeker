@@ -8,7 +8,7 @@
 // The field is a VIEW over a query STRING: pills + free text serialize back to
 // the canonical inline-filter syntax the backend already parses
 // (`tag:`, `path:…/*`, `[key:value]`, `[price>50]`, `after:`/`before:`,
-// `opened-after:`, `is:folder-note`), so the search pipeline (scheduleSearch → runSearch →
+// `opened-after:`, `is:folder-note`, folder shorthand `parsing/`), so the search pipeline (scheduleSearch → runSearch →
 // parseQuery) is untouched — it still receives a string. `after:`/`before:`
 // serialize verbatim (they ARE the canonical date syntax now) and target the
 // Recency date field (`opened-after:` the last-opened time); a relative
@@ -28,8 +28,9 @@ import { Platform, setIcon, setTooltip } from 'obsidian';
 import type { SuggestEngine } from './suggest';
 import { parseDateMs } from './fusion';
 import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, resolveRelativeDate, type RelativeDateSpan } from './query-parser';
+import { folderShorthandPath } from './folder-filter';
 
-export type PillOp = 'tag' | 'path' | 'after' | 'before' | 'opened-after' | 'is' | 'prop';
+export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'opened-after' | 'is' | 'prop';
 
 export interface PillToken {
     op: PillOp;
@@ -39,11 +40,11 @@ export interface PillToken {
 }
 
 // The KEYWORD operators the field auto-completes (typed as `tag:`, `path:`,
-// `after:`, `before:`, `opened-after:`, `is:`). These six also commit as pills; bare `#tag` and
-// `[key:value]` commit as pills too (a `tag` pill and a `prop` pill
-// respectively — see deriveSuggestions()/pendingCommit()), so every filter the backend
-// understands now gets the same inline-pill treatment. Only `-term` negation
-// stays free text (parseQuery handles it; it has no value to pill).
+// `after:`, `before:`, `opened-after:`, `is:`). These six also commit as pills; bare `#tag`,
+// `[key:value]`, and folder shorthand (`parsing/`) commit as pills too (a `tag`,
+// `prop`, and `folder` pill respectively — see deriveSuggestions()/pendingCommit()),
+// so every filter the backend understands now gets the same inline-pill treatment.
+// Only `-term` negation stays free text (parseQuery handles it; it has no value to pill).
 // Static operator registry. tag/path/opened-after hints are final; the
 // after/before hints are SUFFIXES only — operatorHint() prefixes them with the
 // user's configured Recency date-field name at render time, because that field is
@@ -284,6 +285,10 @@ export function serializePill(t: PillToken): string {
             return `tag:${t.value}`;
         case 'path':
             return /\s/.test(t.value) ? `path:"${t.value}"` : `path:${t.value}`;
+        case 'folder':
+            // Stored normalized without the trailing slash; the query syntax
+            // keeps the slash the parser binds (`parsing/`).
+            return `${t.value}/`;
         case 'after':
             return `after:${t.value}`;
         case 'before':
@@ -302,9 +307,10 @@ export function serializePill(t: PillToken): string {
 }
 
 // What pill (if any) the trailing token would commit to on Space/Enter.
-// Unifies the three committable surface forms so the keyboard handlers stay
+// Unifies the committable surface forms so the keyboard handlers stay
 // identical across them:
 //   tag:/path:/after:/before:/opened-after:/is:value  → that op (TOK_RE)
+//   folder shorthand (`parsing/`)   → a folder pill (raw token; normalized on commit)
 //   #tag                            → a tag pill (sans sigil)
 //   [key:value]  (closed bracket)   → a prop pill (split on first colon)
 // An unclosed `[key:value` returns null — parseQuery needs the `]` to bind,
@@ -312,6 +318,9 @@ export function serializePill(t: PillToken): string {
 export function pendingCommit(last: string): { op: PillOp; value: string; key?: string } | null {
     const tm = last.match(TOK_RE);
     if (tm && tm[2]) return { op: tm[1].toLowerCase() as PillOp, value: tm[2] };
+    // Folder shorthand is checked before `#tag` because query-parser's folder
+    // alternative also precedes `#`, so `#cth/` is a folder filter, not a tag.
+    if (folderShorthandPath(last) !== null) return { op: 'folder', value: last };
     if (last.startsWith('#') && last.length > 1 && !last.startsWith('##')) {
         return { op: 'tag', value: last.slice(1) };
     }
@@ -343,6 +352,7 @@ function stripFilterQuotes(value: string): string {
 export function pillValueFor(op: PillOp, value: string, nowMs: number): string | null {
     if (isDateOp(op)) return datePillValue(stripFilterQuotes(value), nowMs);
     if (op === 'is') return isPillValue(value);
+    if (op === 'folder') return folderShorthandPath(value);
     if (op === 'path') {
         // Quoted forms (`path:"My Folder/*"`) strip the syntax quotes so the pill
         // stores the bare glob; serializePill re-quotes when it has spaces.
@@ -381,8 +391,18 @@ function tokenizeQuery(raw: string): string[] {
         if (raw[i] === '[' && raw[i + 1] !== '[') {
             const close = raw.indexOf(']', i + 1);
             if (close >= 0) {
-                tokens.push(raw.slice(start, close + 1));
-                i = close + 1;
+                // Absorb an immediately-abutting non-whitespace run (unless it
+                // is another bracket, which parseQuery binds without a
+                // boundary). The parser requires a whitespace boundary before
+                // a bare-prefix/folder token, so `[k:v]word/` is NOT two filter
+                // tokens; splitting it and re-joining with a space on
+                // serialization would silently turn `word/` into a filter.
+                let end = close + 1;
+                if (end < raw.length && raw[end] !== '[') {
+                    while (end < raw.length && !/\s/.test(raw[end])) end++;
+                }
+                tokens.push(raw.slice(start, end));
+                i = end;
                 continue;
             }
         }
@@ -588,8 +608,10 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
     // before the op-keyword stage, which only sees pure-alpha runs and would
     // skip a `#`-prefixed token anyway. `##` is not a tag — let it fall
     // through. Committed rows produce a `tag` pill (op below), identical to
-    // the `tag:` path, so the warn-pill + serialization are shared.
-    if (last.startsWith('#') && !last.startsWith('##')) {
+    // the `tag:` path, so the warn-pill + serialization are shared. A
+    // `#`-prefixed folder shorthand (`#cth/`) skips this branch: pendingCommit
+    // commits it as a folder pill, so tag suggestions must not replace it.
+    if (folderShorthandPath(last) === null && last.startsWith('#') && !last.startsWith('##')) {
         const list = ctx.suggester.listSuggestions(text, 8, ctx.committedPrefix).filter(s => s.kind === 'tag');
         const items: MenuItem[] = list.map(s => ({
             type: 'value', op: 'tag', value: s.value, label: `#${s.value}`, hint: `${s.count} notes`,
@@ -1266,7 +1288,7 @@ export class PillQueryField {
             // A prop pill's keycap is its frontmatter key (`context:`), not the
             // internal op name; every other op labels with the op itself.
             pill.createSpan({ cls: 'seeker-pill-k', text: t.op === 'prop' ? `${t.key}:` : `${t.op}:` });
-            pill.createSpan({ cls: 'seeker-pill-v', text: t.value });
+            pill.createSpan({ cls: 'seeker-pill-v', text: t.op === 'folder' ? serializePill(t) : t.value });
             const x = pill.createEl('button', { cls: 'seeker-pill-x', text: '×' });
             x.setAttr('aria-label', 'remove filter');
             // Pointer affordance only: Obsidian's Modal.open() focuses the FIRST

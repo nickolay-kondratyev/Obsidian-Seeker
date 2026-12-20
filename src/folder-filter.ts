@@ -49,20 +49,36 @@ export function folderAliasError(row: FolderAlias): string | null {
         return 'Fill in both the folder word and the folder it points to. This row is ignored until both are filled in.';
     }
     if (!isTypeableFolderWord(alias)) {
-        return 'This folder word can\'t be typed in search. Use non-empty parts separated by /, with no spaces and none of \\ : * ? " < > | [ ], and don\'t start it with - or #. This row is ignored until fixed.';
+        return 'This folder word can\'t be typed in search. Use non-empty parts separated by /, with no spaces and none of \\ : * ? " < > | [ ], and don\'t start it with -. This row is ignored until fixed.';
     }
     return null;
 }
 
-// Alias keys are typed in search as folder shorthand words (see query-parser.ts),
-// so they must fit that grammar: `/`-separated non-empty runs excluding
-// whitespace and the vault-illegal characters, and no leading `-` (swallowed
-// by the negation pass) or `#` (claimed by the tag alternative first).
-const FOLDER_WORD_SEGMENT_RE = /^[^\s/\\:*?"<>|\[\]]+$/;
+// Alias keys are typed in search as folder shorthand words (see
+// folderShorthandPath below), so they must fit that grammar: `/`-separated
+// non-empty runs excluding whitespace and the vault-illegal characters, and no
+// leading `-` (the parser's folder alternative excludes it so negation syntax
+// keeps precedence).
+const FOLDER_WORD_SEGMENT_SRC = '[^\\s/\\\\:*?"<>|\\[\\]]';
+// The shorthand alternative shared with query-parser's INLINE_FILTER_RE, so the
+// parser and the pill commit grammar cannot drift.
+export const FOLDER_SHORTHAND_SRC = `(?:${FOLDER_WORD_SEGMENT_SRC}+/)+`;
+const FOLDER_WORD_SEGMENT_RE = new RegExp(`^${FOLDER_WORD_SEGMENT_SRC}+$`);
 
 function isTypeableFolderWord(normalized: string): boolean {
-    if (normalized.startsWith('-') || normalized.startsWith('#')) return false;
+    if (normalized.startsWith('-')) return false;
     return normalized.split('/').every(segment => segment !== '' && FOLDER_WORD_SEGMENT_RE.test(segment));
+}
+
+// The search-side folder shorthand token (`parsing/`, `projects/parsing/`) →
+// its normalized folder path (no trailing slash), or null when the token is
+// not what query-parser's folder alternative binds: `/`-separated non-empty
+// segments excluding whitespace and the vault-illegal characters, ending in
+// exactly one `/`, and not starting with `-` (negation syntax keeps precedence).
+export function folderShorthandPath(token: string): string | null {
+    if (!token.endsWith('/')) return null;
+    const path = token.slice(0, -1);
+    return isTypeableFolderWord(path) ? path : null;
 }
 
 // Expand typed folder terms into the folder paths the matcher checks, preserving
