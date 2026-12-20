@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-20T23:22:49Z
 id: tid_936_e
 title: "Folder shorthand filters show as removable pills in the search field"
-status: in_progress
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-20T23:11:25Z
-status_updated_iso: 2026-12-20T23:11:48Z
+status_updated_iso: 2026-12-20T23:22:49Z
 type: feature
 priority: 2
 assignee: CC_WITH-nickolaykondratyev
