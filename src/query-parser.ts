@@ -42,6 +42,13 @@
 //                                     A standalone word anywhere in the query
 //                                     (`readme.md` stays text); several = OR. An
 //                                     unknown extension (`.png`) stays plain text.
+//   word/ / a/b/                   -> includeFolders: a standalone word ending in `/`
+//                                     is a hard folder filter (parent directory segments
+//                                     contain that folder path as a contiguous,
+//                                     case-insensitive run at ANY depth; several = OR).
+//                                     Aliases from ctx.folderAliases expand a typed
+//                                     alias to itself PLUS its target folder(s),
+//                                     transitively and cycle-safe (folder-filter.ts).
 //   -term                          -> exclude (note-level negation, Obsidian `-`)
 // Matched tokens are STRIPPED from the text and NOT re-injected: the residual
 // is pure semantic content for the embedder, and tag hierarchy is enforced by
@@ -61,6 +68,7 @@
 import type { ChunkMeta, QueryFilters, FilterContext, RecencyKeyChoice } from './types';
 import { parseDateMs } from './fusion';
 import { toBindForm } from './prop-normalize';
+import { compileFolderSegments, isNoteUnderFolderSegments, expandFolderTerms } from './folder-filter';
 
 // Shared query-side tokenizer for `-term` negation (see tokenizeForMatch
 // below): the same seekerTokenize + processQueryTerm pipeline BM25 itself uses
@@ -95,7 +103,14 @@ import { TAG_CH, TAG_RUN } from './tag-grammar';
 // `after:` because the `after:` alternative needs the boundary char RIGHT before
 // it and in `opened-after:` that char is `-`. NEGATION_RE needs a LEADING `-`, so
 // the mid-token hyphen is not a `-term` either. `is:` is one more bare prefix; its
-// value is a keyword checked against IS_VALUES in the callback.
+// value is a keyword checked against IS_VALUES in the callback. The folder
+// shorthand `(?<folder>...)` matches a full whitespace-delimited word ending in
+// `/` (`parsing/`, `projects/parsing/`): each segment is a run of chars that
+// excludes whitespace, slash, and the vault-illegal filename characters, and the
+// lookahead keeps `a/b` (no trailing slash) plain text. It sits AFTER the
+// `path:`/`tag:`/date/time prefixed alternatives so `path:Work/` still binds
+// includePaths, and is inside the leading-boundary group so a URL like
+// `https://example.com/` (whose `:` breaks the first segment) never binds.
 //
 // Leading token boundary `(?:^|\s)` (audit R2 #9, same fix shape as
 // NEGATION_RE below) guards only the BARE-PREFIX alternatives — `tag:`,
@@ -133,6 +148,7 @@ const INLINE_FILTER_RE = new RegExp(
     `|before:(?<dbefore>"[^"]+"|\\S+)` +
     `|is:(?<isval>\\S+)` +
     `|\\.(?<ftype>[\\p{L}\\p{N}]+)(?=\\s|$)` +
+    `|(?<folder>(?:[^\\s/\\\\:*?"<>|\\[\\]]+/)+)(?=\\s|$)` +
     `|#(?<thash>${TAG_RUN}))`,
     'gu',
 );
@@ -350,6 +366,7 @@ interface ParsedGroups {
     oafter?: string;  // opened-after:DATE
     isval?: string;   // is:VALUE
     ftype?: string;   // .md / .canvas (standalone word)
+    folder?: string;  // standalone word ending in `/` (folder shorthand)
     thash?: string;
 }
 
@@ -372,6 +389,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     let openedAfter: string | null = null;
     let folderNote = false;
     const fileTypes = new Set<string>();
+    const folderTerms: string[] = [];
 
     // Type gate from the call site. No ctx ⇒ permissive (ad-hoc callers and the
     // vitest matcher tests): any key may compare. A provided ctx enforces the
@@ -414,7 +432,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const stripped = afterNegation.replace(INLINE_FILTER_RE, (...args: unknown[]): string => {
         // With named groups, the final replace() argument is the groups object.
         const groups = args[args.length - 1] as ParsedGroups;
-        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, ftype, thash } = groups;
+        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, ftype, folder, thash } = groups;
 
         // Comparison `[key>n]` — operator present, colon optional. Routes by the
         // key's DECLARED type (key case preserved for property lookup):
@@ -487,16 +505,21 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
             fileTypes.add(ext);
             return ' ';
         }
+        // A standalone word ending in `/` is a folder shorthand filter; alias
+        // expansion runs after the pass so chains resolve against ctx.folderAliases.
+        if (folder !== undefined) { folderTerms.push(folder); return ' '; }
         if (thash !== undefined) { tags.push(thash); return ' '; }
         return args[0] as string; // unreachable: some alternative always matched
     });
 
     const cleanedQuery = stripped.replace(/\s+/g, ' ').trim();
+    const includeFolders = expandFolderTerms(folderTerms, ctx?.folderAliases);
 
     const nothingExtracted =
         tags.length === 0 &&
         Object.keys(frontmatter).length === 0 &&
         includePaths.length === 0 &&
+        includeFolders.length === 0 &&
         exclude.length === 0 &&
         numeric.length === 0 && numericMismatch.length === 0 &&
         dateAfter === null && dateBefore === null && openedAfter === null &&
@@ -514,6 +537,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         tagsMatchAll: false, // reserved; always OR in v1
         frontmatter: Object.keys(frontmatter).length ? frontmatter : null,
         includePaths: includePaths.length ? includePaths : null,
+        includeFolders: includeFolders.length ? includeFolders : null,
         numeric: numeric.length ? numeric : null,
         dateAfter,
         dateBefore,
@@ -626,6 +650,8 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
     // Each include pattern matches the full path OR a `*/pattern` suffix, and
     // any one pattern matching is enough (OR across patterns).
     const pathRes = (f.includePaths ?? []).flatMap(p => [globToRegExp(p), globToRegExp(`*/${p}`)]);
+    // Folder shorthand terms, normalized and lowercased once (hot-path check).
+    const folderRuns = compileFolderSegments(f.includeFolders ?? []);
     const filterTags = (f.tags ?? []).map(t => t.replace(/^#/, '').toLowerCase());
     // Obsidian-style property matching, precompiled once per query: substring +
     // case-insensitive + wikilink-aware by DEFAULT; a double-quoted value
@@ -656,6 +682,9 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
 
         if (f.folderNote && !isFolderNotePath(notePath)) return false;
         if (f.fileTypes && !f.fileTypes.includes(fileExtension(notePath))) return false;
+        // Folder shorthand filters (OR across expanded folder paths, any depth).
+        if (folderRuns.length > 0
+            && !isNoteUnderFolderSegments(notePath, folderRuns)) return false;
 
         // Path inclusion (glob).
         if (pathRes.length > 0 && !pathRes.some(re => re.test(notePath))) return false;

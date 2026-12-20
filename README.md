@@ -101,6 +101,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 |---|---|---|
 | Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching and the embedding model: they list the matching notes, most recently modified first. Tags in frontmatter and in the note text both count. |
 | Folder | `path:"Work/*"` | Notes under a folder |
+| Folder word | `parsing/`, `projects/parsing/` | Only notes under that folder. See [Folder shortcuts and aliases](#folder-shortcuts-and-aliases). |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
 | Number property | `[rating>3]` | Numeric comparison on a number property |
 | Date | `after:2026-01-01`, `before:2026-06`, `after:7d` | By the note's date (file modified time, or the date property picked under **Recency bonus** in settings). Spans count back from today: `7d` days, `2w` weeks, `3m` months, `1y` years — `after:7d` is the last 7 days. The menu also offers last 7 / 30 / 90 days. |
@@ -108,6 +109,12 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 | Folder notes | `is:folder-note` | Only notes named like the folder they sit in, e.g. `Projects/Alpha/Alpha.md` (capitals don't matter). A note next to its folder (`Projects/Alpha.md` beside `Projects/Alpha/`) does not count, and neither do images. On its own it lists folder notes newest first. |
 | File type | `.canvas`, `.md` | Only canvases, or only markdown notes. Type it as its own word anywhere in the box (`readme.md` is still a normal search word). Type both to allow both. `.ca` + Tab completes to `.canvas`. On its own it lists those files newest first. |
 | Exclude | `-draft` | Leave out notes containing the word |
+
+### Folder shortcuts and aliases
+
+Type a folder word ending in `/` to show only notes under that folder: `parsing/` matches `parsing/a.md`, `parsing/sub/a.md` and `Projects/parsing/a.md`, but not `myparsing/a.md` or a root file `parsing.md`. A nested path like `projects/parsing/` matches only notes under that contiguous folder path, at any depth. Capitals don't matter, and typing several folder words shows notes under any of them. The word is removed from the search text and combines with your other filters.
+
+Under **Settings → Seeker → Folder aliases** you can map a short folder word to another folder. With `cth/` → `comm-to-human/`, typing `cth/` matches notes under both `cth/` and `comm-to-human/`. Aliases can point at other aliases. Typing the target folder (`comm-to-human/`) matches only that folder. Folder names with spaces cannot be typed as one word: add an alias for them (e.g. `dn/` → `Daily notes/`) or use `path:"Daily notes/*"`.
 
 ## Direct matches and simple search
 

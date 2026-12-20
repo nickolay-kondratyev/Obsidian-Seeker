@@ -493,3 +493,32 @@ describe('settingsFromPersisted — directMatchRules', () => {
         expect(settingsFromPersisted({ directMatchRules: rules }).directMatchRules).toEqual(rules);
     });
 });
+
+describe('settingsFromPersisted — folderAliases', () => {
+    it('GIVEN a data.json without the key THEN defaults to an empty list', () => {
+        expect(settingsFromPersisted({}).folderAliases).toEqual([]);
+    });
+
+    it('GIVEN user aliases THEN keeps them as saved', () => {
+        const aliases = [{ alias: 'cth/', folder: 'comm-to-human/' }];
+        expect(settingsFromPersisted({ folderAliases: aliases }).folderAliases).toEqual(aliases);
+    });
+
+    it('GIVEN malformed rows THEN keeps string pairs (including in-progress blanks)', () => {
+        const raw = [
+            { alias: 'cth/', folder: 'comm-to-human/' },
+            { alias: '', folder: '' },
+            { alias: 1, folder: 'x/' },
+            { alias: 'x/', folder: null },
+        ] as unknown as SeekerSettings['folderAliases'];
+        expect(settingsFromPersisted({ folderAliases: raw }).folderAliases).toEqual([
+            { alias: 'cth/', folder: 'comm-to-human/' },
+            { alias: '', folder: '' },
+        ]);
+    });
+
+    it('GIVEN a non-array value THEN falls back to an empty list', () => {
+        const corrupt = { alias: 'cth/', folder: 'comm-to-human/' } as unknown as SeekerSettings['folderAliases'];
+        expect(settingsFromPersisted({ folderAliases: corrupt }).folderAliases).toEqual([]);
+    });
+});

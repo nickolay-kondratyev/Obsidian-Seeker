@@ -70,6 +70,45 @@ describe('GIVEN an indexed vault with tag-bearing notes and the model cold', () 
         expect(s.embedder.embedCalls).toHaveLength(1);
         expect(results[0].score).toBeGreaterThan(0);
     });
+
+    it('WHEN searching a folder shorthand THEN only notes under it list in browse order with no query embed', async () => {
+        const { results } = await s.orch.search('Work/');
+        expect(results.map(r => r.note_path)).toEqual([UNTAGGED, OLDER_TAG]);
+        expect(results.every(r => r.score === 0)).toBe(true);
+        expect(s.embedder.embedCalls).toEqual([]);
+    });
+});
+
+describe('GIVEN an indexed vault with folder aliases configured and the model cold', () => {
+    beforeEach(async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NOW_MS);
+        s = new Scenario();
+        await s.boot({
+            recencyEpsilon: 0,
+            openedAfterIncludesModified: false,
+            folderAliases: [{ alias: 'cth/', folder: 'comm-to-human/' }],
+        });
+        s.vault.write('cth/One.md', `${TOKEN} one`, NOW_MS - 1_000);
+        s.vault.write('comm-to-human/Two.md', `${TOKEN} two`, NOW_MS - 2_000);
+        s.vault.write('Other/Three.md', `${TOKEN} three`, NOW_MS - 3_000);
+        await s.coldStart();
+        s.embedder.embedCalls.length = 0;
+    });
+    afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
+
+    it('WHEN searching an alias folder THEN notes under both the alias and target list, no query embed', async () => {
+        const { results } = await s.orch.search('cth/');
+        expect(results.map(r => r.note_path)).toEqual(['cth/One.md', 'comm-to-human/Two.md']);
+        expect(results.every(r => r.score === 0)).toBe(true);
+        expect(s.embedder.embedCalls).toEqual([]);
+    });
+
+    it('WHEN searching the target folder THEN the alias folder is not included', async () => {
+        const { results } = await s.orch.search('comm-to-human/');
+        expect(results.map(r => r.note_path)).toEqual(['comm-to-human/Two.md']);
+        expect(s.embedder.embedCalls).toEqual([]);
+    });
 });
 
 describe('GIVEN the filter-only query classifier with a pinned clock', () => {
@@ -86,6 +125,7 @@ describe('GIVEN the filter-only query classifier with a pinned clock', () => {
         'opened-after:7d #action',
         'path:"Work/*"',
         '[status:draft] #action',
+        'Work/',
     ])('WHEN checking %j THEN it is classified filter-only', query => {
         expect(s.orch.isFilterOnlyQuery(query)).toBe(true);
     });

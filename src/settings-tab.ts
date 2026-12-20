@@ -21,6 +21,7 @@ import type { IndexStats, ModelStatus, OcrStats } from './main';
 import type { AltOpenLocation, SidecarIndexLocation, ModelOverride, Pooling, Dtype } from './types';
 import { DEFAULT_ARCHIVE_FOLDER_NAME, DEFAULT_SETTINGS, MATCH_STRENGTH_MIN_NOTES } from './types';
 import { directMatchRuleError, type DirectMatchRule } from './direct-match';
+import { folderAliasError, type FolderAlias } from './folder-filter';
 import {
     getBackendOverride, setBackendOverride, isWebgpuDemoted, clearWebgpuDemoted, getResolvedBackend, isMobilePlatform,
     type BackendChoice,
@@ -235,6 +236,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         this.renderIndex(containerEl);
         this.renderRelevance(containerEl);
         this.renderDirectMatches(containerEl);
+        this.renderFolderAliases(containerEl);
         this.renderDisplay(containerEl);
         this.renderCommands(containerEl);
         this.renderModel(containerEl);
@@ -902,6 +904,66 @@ export class SeekerSettingTab extends PluginSettingTab {
             .setDesc(this.s.directMatchRules.length === 0 ? 'No rules. Search shows ranked results only.' : '')
             .addButton(b => b.setButtonText('Add rule').onClick(async () => {
                 this.s.directMatchRules = [...this.s.directMatchRules, { pattern: '', field: '', simpleSearch: false }];
+                await this.save();
+                this.rerender();
+            }));
+    }
+
+    // ---- Folder aliases ------------------------------------------------------------
+    // A typed folder word ending in `/` (e.g. `parsing/`) shows only notes under
+    // that folder. A row maps an alias word to a target folder; typing the alias
+    // searches both. Rows are saved per keystroke WITHOUT a re-render (it would
+    // steal focus), so the plain-language error updates in place. Every write
+    // replaces the array (settings must never mutate it: DEFAULT_SETTINGS holds a
+    // shared one). Incomplete rows are saved as typed and ignored by search.
+    private renderFolderAliases(containerEl: HTMLElement): void {
+        new Setting(containerEl).setName('Folder aliases').setHeading();
+        containerEl.createDiv({
+            cls: 'setting-item-description seeker-folder-alias-intro',
+            text: 'Type a folder word ending in / in search to show only notes under that folder, for example parsing/ or projects/parsing/. Add an alias to search two folders with one word: with cth/ → comm-to-human/, typing cth/ matches notes under both cth/ and comm-to-human/.',
+        });
+
+        this.s.folderAliases.forEach(rowAlias => {
+            // The name labels the two inputs: once filled, their placeholders are gone.
+            const row = new Setting(containerEl).setClass('seeker-folder-alias').setName('Alias → folder');
+            const error = row.descEl.createDiv({ cls: 'seeker-folder-alias-error' });
+            // A just-added blank row shows no error yet: nothing typed, nothing wrong.
+            const showError = (r: FolderAlias) => {
+                error.setText(folderAliasError(r) ?? '');
+            };
+            // Track the live row object, not its render-time index: a delete on
+            // another row reshuffles indices before this row's async save/rerender
+            // lands, and a stale index would edit the wrong row or drop the edit.
+            let current = rowAlias;
+            const update = async (patch: Partial<FolderAlias>) => {
+                const i = this.s.folderAliases.indexOf(current);
+                if (i < 0) return; // row removed while its render was still live
+                const next = { ...current, ...patch };
+                current = next;
+                this.s.folderAliases = this.s.folderAliases.map((r, idx) => (idx === i ? next : r));
+                showError(next);
+                await this.save();
+            };
+            row.addText(t => {
+                t.setPlaceholder('Alias, e.g. cth/').setValue(rowAlias.alias).onChange(v => update({ alias: v }));
+                t.inputEl.setAttr('aria-label', 'Folder alias word');
+            });
+            row.addText(t => {
+                t.setPlaceholder('Folder, e.g. comm-to-human/').setValue(rowAlias.folder).onChange(v => update({ folder: v }));
+                t.inputEl.setAttr('aria-label', 'Target folder');
+            });
+            row.addExtraButton(b => b.setIcon('trash-2').setTooltip('Remove this alias').onClick(async () => {
+                this.s.folderAliases = this.s.folderAliases.filter(r => r !== current);
+                await this.save();
+                this.rerender();
+            }));
+            showError(rowAlias);
+        });
+
+        new Setting(containerEl)
+            .setDesc(this.s.folderAliases.length === 0 ? 'No folder aliases.' : '')
+            .addButton(b => b.setButtonText('Add alias').onClick(async () => {
+                this.s.folderAliases = [...this.s.folderAliases, { alias: '', folder: '' }];
                 await this.save();
                 this.rerender();
             }));

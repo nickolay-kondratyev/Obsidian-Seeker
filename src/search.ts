@@ -270,8 +270,8 @@ type FileContent =
 // `-term` alone does not count: it is body-level and deliberately ignored here.
 function hasScopingFilters(f: QueryFilters): boolean {
     return !!(f.tags?.length || f.frontmatter || f.includePaths?.length ||
-        f.numeric?.length || f.dateAfter || f.dateBefore || f.openedAfter ||
-        f.folderNote || f.fileTypes?.length || f.numericTypeMismatch?.length);
+        f.includeFolders?.length || f.numeric?.length || f.dateAfter || f.dateBefore ||
+        f.openedAfter || f.folderNote || f.fileTypes?.length || f.numericTypeMismatch?.length);
 }
 
 export class SearchOrchestrator {
@@ -3946,6 +3946,7 @@ export class SearchOrchestrator {
             // search() awaits refresh()). No store ⇒ never opened ⇒ no match.
             lastOpenedMs: path => this.openHistory?.lastOpenedMs(path),
             modifiedMs: this.settings.openedAfterIncludesModified ? path => this.liveModifiedMs(path) : undefined,
+            folderAliases: this.settings.folderAliases,
         };
     }
 

@@ -9,6 +9,7 @@ import { DEFAULT_SIMILARITY_MODE, isSimilarityMode, type SimilarityMode } from '
 import { DEFAULT_LIST_SHARE, listShareFromPersisted } from './similar-notes-split';
 import { DEFAULT_DIRECT_MATCH_RULES, directMatchRulesFromPersisted, type DirectMatchKey, type DirectMatchRule } from './direct-match';
 import { customSearchCommandsFromPersisted, type CustomSearchCommand } from './custom-search-commands';
+import { folderAliasesFromPersisted, type FolderAlias } from './folder-filter';
 
 export type Device = 'webgpu' | 'wasm';
 export type RequestedDevice = Device | 'auto';
@@ -114,6 +115,12 @@ export interface QueryFilters {
     tagsMatchAll: boolean;
     frontmatter: Record<string, string> | null;
     includePaths: string[] | null;
+    // Folder shorthand filters (`parsing/`, `projects/parsing/`): keep only notes
+    // whose parent directory segments contain one of these folder paths as a
+    // contiguous, case-insensitive run at ANY depth (several = OR). Paths are
+    // normalized (no surrounding slashes). Alias expansion already happened in
+    // parseQuery, so this carries the typed folder plus any alias targets. Null = none.
+    includeFolders: string[] | null;
     // Numeric comparison filters (`[price>50]` / `[price<200]` / `[price=160]`),
     // value already coerced to a finite number at parse time. Keyed off a
     // property's DECLARED type (Number), not its name — see FilterContext below
@@ -184,6 +191,10 @@ export interface FilterContext {
     // when SeekerSettings.openedAfterIncludesModified is on; absent ⇒ last-opened
     // alone decides.
     modifiedMs?: (path: string) => number | undefined;
+    // SeekerSettings.folderAliases — typed folder shorthand words (`cth/`) expand to
+    // themselves plus their target folder (`comm-to-human/`) in parseQuery. Absent
+    // ⇒ no alias expansion.
+    folderAliases?: readonly FolderAlias[];
 }
 
 export interface Chunk {
@@ -698,6 +709,13 @@ export interface SeekerSettings {
     // data.json; replaced on save, never mutated. Absent → [].
     customSearchCommands: CustomSearchCommand[];
 
+    // Folder aliases (folder-filter.ts): a typed folder shorthand word ending in
+    // `/` that equals an alias key expands to the alias itself plus the target
+    // folder, so `cth/` can search both `cth/` and `comm-to-human/`. Edited in
+    // the settings tab's "Folder aliases" section. Absent → []; replaced on save,
+    // never mutated (DEFAULT_SETTINGS holds a shared one).
+    folderAliases: FolderAlias[];
+
     // NOTE: the compute backend (WebGPU vs WASM) is deliberately NOT a setting.
     // It is a property of the DEVICE, not the vault, and data.json syncs across
     // devices (iCloud / Obsidian Sync) — a toggle here would be shared, so the
@@ -829,6 +847,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     similarNotesListShare: DEFAULT_LIST_SHARE, // graph and list split the panel evenly. New key, no migration: settingsFromPersisted repairs it
     directMatchRules: DEFAULT_DIRECT_MATCH_RULES, // `^tid_.*_e$` → `id`, simple search OFF. New key, no migration: settingsFromPersisted seeds it only when absent
     customSearchCommands: [],  // no custom palette commands until the user adds one. New key, no migration: Object.assign backfills
+    folderAliases: [],         // no folder aliases until the user adds one. New key, no migration: settingsFromPersisted sanitizes it
     sidecarEnabled: true,      // ON (hidden) per the 2026-06-19 ratification; vault-file index persistence for iOS-eviction survival + cross-device sync; only Index location stays user-facing; seeds on next reindex — see field comment
     sidecarIndexLocation: 'config', // hidden literal '.obsidian/plugins/seeker/index'; 'visible' = vault-root 'Seeker Index/' for split-config Obsidian Sync; see field comment
     settingsRev: 12,           // current schema rev; bump alongside a migration in main.ts onload (rev 12 = 2026-10-30 Recency ranking ON by default)
@@ -963,6 +982,7 @@ export function settingsFromPersisted(raw: Partial<SeekerSettings>): SeekerSetti
     settings.similarNotesListShare = listShareFromPersisted(raw.similarNotesListShare);
     settings.directMatchRules = directMatchRulesFromPersisted(raw.directMatchRules);
     settings.customSearchCommands = customSearchCommandsFromPersisted(raw.customSearchCommands);
+    settings.folderAliases = folderAliasesFromPersisted(raw.folderAliases);
     // A hand-edited non-string would crash the indexer's path check (.trim()).
     settings.archiveFolderName = typeof raw.archiveFolderName === 'string' ? raw.archiveFolderName : DEFAULT_ARCHIVE_FOLDER_NAME;
     return settings;

@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseQuery, compileMatcher, matchesFilters, excludedNotePaths, folderScopeQuery, resolveRelativeDate, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
 import type { Chunk, ChunkMetadata, QueryFilters, FilterContext } from './types';
+import type { FolderAlias } from './folder-filter';
 
 // "Now" for the relative-date tests: local noon 2026-10-30 (noon keeps day
 // arithmetic clear of any midnight/DST edge).
@@ -18,11 +19,12 @@ const NOW_MS = new Date(2026, 9, 30, 12).getTime();
 // A FilterContext stub: `created` is the date field, the named keys are
 // Number-typed, and the clock is NOW_MS. Lets the typed-value tests exercise the
 // parser/matcher gates the real search path resolves from app + settings.
-function ctx(numericKeys: string[] = []): FilterContext {
+function ctx(numericKeys: string[] = [], folderAliases: FolderAlias[] = []): FilterContext {
     return {
         dateField: { key: 'created', createdProp: 'created' },
         numericKeys: new Set(numericKeys),
         nowMs: NOW_MS,
+        folderAliases,
     };
 }
 
@@ -57,6 +59,7 @@ function filters(over: Partial<QueryFilters>): QueryFilters {
         tagsMatchAll: false,
         frontmatter: null,
         includePaths: null,
+        includeFolders: null,
         numeric: null,
         dateAfter: null,
         dateBefore: null,
@@ -1323,6 +1326,114 @@ describe('parseQuery / .md and .canvas file-type tokens', () => {
 
     it('a query without a file-type token leaves the filter off', () => {
         expect(parseQuery('#work', ctx()).filters!.fileTypes).toBeNull();
+    });
+});
+
+describe('parseQuery / folder shorthand', () => {
+    it('parsing/ is stripped from semantic text and lands in includeFolders', () => {
+        const { cleanedQuery, filters } = parseQuery('parsing/');
+        expect(cleanedQuery).toBe('');
+        expect(filters!.includeFolders).toEqual(['parsing']);
+    });
+
+    it('mixed query keeps the free text and strips the folder word', () => {
+        const { cleanedQuery, filters } = parseQuery('alex parsing/ notes');
+        expect(cleanedQuery).toBe('alex notes');
+        expect(filters!.includeFolders).toEqual(['parsing']);
+    });
+
+    it('nested folder path binds as one term', () => {
+        const { cleanedQuery, filters } = parseQuery('projects/parsing/');
+        expect(cleanedQuery).toBe('');
+        expect(filters!.includeFolders).toEqual(['projects/parsing']);
+    });
+
+    it('multiple folder words OR together', () => {
+        expect(parseQuery('parsing/ work/').filters!.includeFolders).toEqual(['parsing', 'work']);
+    });
+
+    it('alias ctx expands a typed alias to itself plus its target folder', () => {
+        const aliases: FolderAlias[] = [{ alias: 'cth/', folder: 'comm-to-human/' }];
+        const { filters } = parseQuery('cth/', ctx([], aliases));
+        expect(filters!.includeFolders).toEqual(['cth', 'comm-to-human']);
+    });
+
+    it('typing the target folder does not expand to the alias', () => {
+        const aliases: FolderAlias[] = [{ alias: 'cth/', folder: 'comm-to-human/' }];
+        const { filters } = parseQuery('comm-to-human/', ctx([], aliases));
+        expect(filters!.includeFolders).toEqual(['comm-to-human']);
+    });
+
+    it('URL stays plain text', () => {
+        const { cleanedQuery, filters } = parseQuery('https://example.com/');
+        expect(filters).toBeNull();
+        expect(cleanedQuery).toBe('https://example.com/');
+    });
+
+    it('a/b without a trailing slash stays plain text', () => {
+        const { cleanedQuery, filters } = parseQuery('a/b');
+        expect(filters).toBeNull();
+        expect(cleanedQuery).toBe('a/b');
+    });
+
+    it('path:Work/ still binds includePaths, not includeFolders', () => {
+        const { cleanedQuery, filters } = parseQuery('path:Work/');
+        expect(cleanedQuery).toBe('');
+        expect(filters!.includePaths).toEqual(['Work/']);
+        expect(filters!.includeFolders).toBeNull();
+    });
+
+    it('ANDs with other filters', () => {
+        const { cleanedQuery, filters } = parseQuery('#work parsing/ path:"Projects/*"');
+        expect(cleanedQuery).toBe('');
+        expect(filters!.tags).toEqual(['work']);
+        expect(filters!.includePaths).toEqual(['Projects/*']);
+        expect(filters!.includeFolders).toEqual(['parsing']);
+    });
+});
+
+describe('matchesFilters / folder shorthand', () => {
+    const at = (note_path: string, folders: string[]): boolean =>
+        matchesFilters(makeChunk({ note_path }), filters({ includeFolders: folders }));
+
+    it('matches a note under the folder', () => {
+        expect(at('parsing/a.md', ['parsing'])).toBe(true);
+    });
+
+    it('matches at any depth and in subfolders', () => {
+        expect(at('parsing/sub/a.md', ['parsing'])).toBe(true);
+        expect(at('Projects/parsing/a.md', ['parsing'])).toBe(true);
+    });
+
+    it('matches case-insensitively', () => {
+        expect(at('PARSING/a.md', ['parsing'])).toBe(true);
+    });
+
+    it('rejects a partial folder name or root file', () => {
+        expect(at('myparsing/a.md', ['parsing'])).toBe(false);
+        expect(at('parsing.md', ['parsing'])).toBe(false);
+    });
+
+    it('ORs several folder terms', () => {
+        expect(at('work/a.md', ['parsing', 'work'])).toBe(true);
+        expect(at('other/a.md', ['parsing', 'work'])).toBe(false);
+    });
+
+    it('applies alias-expanded parsed filters', () => {
+        const aliases: FolderAlias[] = [{ alias: 'cth/', folder: 'comm-to-human/' }];
+        const parsed = parseQuery('cth/', ctx([], aliases)).filters!;
+        const hitAlias = makeChunk({ note_path: 'cth/a.md' });
+        const hitTarget = makeChunk({ note_path: 'comm-to-human/b.md' });
+        const other = makeChunk({ note_path: 'other/c.md' });
+        expect([hitAlias, hitTarget, other].map(c => matchesFilters(c, parsed))).toEqual([true, true, false]);
+    });
+
+    it('ANDs with another filter', () => {
+        const parsed = parseQuery('parsing/ #work', ctx()).filters!;
+        const tagged = makeChunk({ note_path: 'parsing/a.md', metadata: { tags: ['work'] } });
+        const untagged = makeChunk({ note_path: 'parsing/b.md' });
+        const outside = makeChunk({ note_path: 'other/c.md', metadata: { tags: ['work'] } });
+        expect([tagged, untagged, outside].map(c => matchesFilters(c, parsed))).toEqual([true, false, false]);
     });
 });
 

@@ -1989,6 +1989,18 @@
     margin-left: var(--size-4-2);
 }
 
+/* Settings → Folder aliases: intro + the row's plain-language error under its two
+   inputs; empty (no height) when the row is valid. */
+.seeker-settings .seeker-folder-alias-intro {
+    margin-bottom: var(--size-4-2);
+}
+.seeker-settings .seeker-folder-alias-error {
+    color: var(--text-error);
+}
+.seeker-settings .seeker-folder-alias-error:empty {
+    display: none;
+}
+
 /* Custom search commands manager modal (custom-search-commands-modal.ts):
    name + query inputs on one flex row, delete icon at the end, the plain-language
    error under the row, and Add / Save / Cancel controls. */
