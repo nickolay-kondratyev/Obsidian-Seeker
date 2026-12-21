@@ -68,6 +68,10 @@ Inside the search window:
 
 With the mouse: click opens, `Cmd/Ctrl`-click opens in a new tab, `Shift`-click inserts a link.
 
+## Search window size and position
+
+On desktop, drag the top edge of the search window to move it, or its sides, bottom or bottom corners to resize it. It reopens the way you left it on that device. To go back to the default, double-click the top edge or use **Settings → Display → Reset window**.
+
 ## Result map
 
 On desktop, the search window shows your results as a map next to the list:
@@ -77,7 +81,7 @@ On desktop, the search window shows your results as a map next to the list:
 - **Grey = not grouped** — a result unlike the others.
 - Lines connect notes that are similar to each other. Moving through the list highlights the matching node, and clicking a node opens it.
 
-The map shows when the Obsidian window is wide enough. Drag the divider to resize it, or use the tuning icon in the map's corner to adjust grouping and layout live. Turn it off under **Settings → Display → Show result map**.
+The map shows when the Obsidian window is wide enough, and hides when you make the search window narrow. Drag the divider to resize it, or use the tuning icon in the map's corner to adjust grouping and layout live. Turn it off under **Settings → Display → Show result map**.
 
 ## Similar notes
 

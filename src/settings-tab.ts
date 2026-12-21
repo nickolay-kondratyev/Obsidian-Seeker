@@ -1004,6 +1004,16 @@ export class SeekerSettingTab extends PluginSettingTab {
                 .setName('Show result map')
                 .setDesc('Shows a map beside the results: notes that are alike share a colour, and the most relevant sit nearest the centre. Needs a wide window.')
                 .addToggle(t => t.setValue(this.s.showResultMap).onChange(async v => { this.s.showResultMap = v; await this.save(); }));
+
+            // Desktop-only as well: the mobile search window is fixed.
+            new Setting(containerEl)
+                .setClass('seeker-search-window-setting')
+                .setName('Search window position and size')
+                .setDesc('Drag the top of the search window to move it, or its sides and bottom to resize it. It reopens the way you left it on this device.')
+                .addButton(b => b.setButtonText('Reset window').onClick(() => {
+                    this.plugin.resetSearchWindow();
+                    new Notice('Seeker: the search window is back to its default position and size.');
+                }));
         }
 
         // Alt-open destination. A plain Enter/click always replaces the current
@@ -1452,7 +1462,8 @@ export class SeekerSettingTab extends PluginSettingTab {
                 .setDesc('Restores the default configuration for all Seeker settings. Your index will not be rebuilt.' + MODEL_UNCHANGED_HINT)
                 .addButton(b => b.setButtonText('Cancel').onClick(() => { this.resetConfirm = false; this.rerender(); }))
                 .addButton(b => b.setButtonText('Reset settings').setWarning().onClick(async () => {
-                    // Restore every persisted (synced) setting. Compute is per-device
+                    // Restore every persisted (synced) setting, and the search window's
+                    // place, which has a Reset of its own above. Compute is also per-device
                     // localStorage, not part of data.json, so it is deliberately untouched.
                     // The model override is kept EXPLICITLY (not just because DEFAULT_SETTINGS
                     // omits the key): a settings reset must never re-identify the index —
@@ -1461,6 +1472,7 @@ export class SeekerSettingTab extends PluginSettingTab {
                     Object.assign(this.s, DEFAULT_SETTINGS);
                     if (modelOverride) this.s.modelOverride = modelOverride;
                     this.plugin.registerCustomSearchCommands();
+                    this.plugin.resetSearchWindow();
                     await this.save();
                     this.resetConfirm = false;
                     new Notice('Seeker: settings restored to defaults. Your index was not rebuilt.', 6000);

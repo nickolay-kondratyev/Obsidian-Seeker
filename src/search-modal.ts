@@ -32,6 +32,8 @@ import { ImageResultOpener, referrersOf, embedLineFor, type ImageOpenTarget } fr
 import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
 import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
+import { SearchWindowFrame } from './search-window-frame';
+import type { SearchWindowStore } from './search-window-geometry';
 import { formatLocalIsoWithOffset } from './local-iso-time';
 import { formatTimeAgo } from './relative-time';
 import { directMatchLabel, directMatchTooltip, mentionLabel, mentionTooltip } from './direct-match';
@@ -276,6 +278,9 @@ export class SeekerSearchModal extends Modal {
     // results. Rendered into (empty + refill) so re-renders keep their place; collapses
     // to nothing via `.seeker-banner-slot:empty { display: none }` when there's no banner.
     private bannerSlot: HTMLElement | null = null;
+    private footerEl: HTMLElement | null = null;
+    // Desktop: move, resize and remember the window. Null on mobile and once closed.
+    private windowFrame: SearchWindowFrame | null = null;
     // Simple-search activation chip, between the banner slot and the results. Shown
     // only while the current query is a simple search. `simpleSearchActive` is the
     // view state (also asserted by the modal tests without DOM); the chip mirrors it.
@@ -403,6 +408,9 @@ export class SeekerSearchModal extends Modal {
         // tuning popover. Optional (absent in tests / headless): tuning then lasts
         // only for this session.
         private saveSettings: (() => Promise<void>) | null = null,
+        // Where the user left the desktop window (per-device localStorage). Optional
+        // (absent in tests / headless): the window then has no drag handles.
+        private windowStore: SearchWindowStore | null = null,
     ) {
         super(app);
         this.orchestrator = orchestrator;
@@ -545,6 +553,8 @@ export class SeekerSearchModal extends Modal {
         // Component 3 — the footer hotkey bar. Gated on showHotkeyHints: OFF
         // gives a minimal "full results only" modal (just field + results).
         if (this.settings.showHotkeyHints) this.buildFooter(contentEl);
+        // Needs every part above it built, to measure them.
+        if (this.windowStore && !isMobilePlatform()) this.windowFrame = this.buildWindowFrame(this.windowStore);
 
         // Ambient model-state affordance (replaces the old "model loaded"
         // toast): the search glyph rests dimmed and brightens once the embedder
@@ -630,6 +640,9 @@ export class SeekerSearchModal extends Modal {
         if (this.fieldEscapeScope) this.app.keymap.popScope(this.fieldEscapeScope);
         this.fieldEscapeScope = null;
         this.markdownComponent.unload();
+        this.windowFrame?.destroy();
+        this.windowFrame = null;
+        this.footerEl = null;
         this.resultMap?.destroy();
         this.resultMap = null;
         this.revealObserver?.disconnect();
@@ -693,12 +706,33 @@ export class SeekerSearchModal extends Modal {
         };
     }
 
+    // Desktop: the drag strip and resize handles, and the window's remembered place.
+    private buildWindowFrame(store: SearchWindowStore): SearchWindowFrame | null {
+        const { field, bannerSlot, simpleSearchChip, resultsEl, footerEl } = this;
+        if (!field || !bannerSlot || !simpleSearchChip || !resultsEl) return null;
+        return new SearchWindowFrame({
+            containerEl: this.containerEl,
+            modalEl: this.modalEl,
+            queryRowEl: field.rootEl,
+            resultsEl,
+            fixedEls: [field.rootEl, bannerSlot, simpleSearchChip, ...(footerEl ? [footerEl] : [])],
+        }, {
+            load: () => store.load(),
+            save: geometry => store.save(geometry),
+            reset: () => store.reset(),
+            firstRowHeight: () => this.rows[0]?.el.offsetHeight ?? 0,
+            onChosenWidth: width => this.resultMap?.setChosenModalWidth(width),
+            onSettled: () => this.resultMap?.relayout(),
+        });
+    }
+
     // The footer legend: keyboard hints on the left, esc on the right. Each
     // glyph is a <kbd> cap styled from theme variables. The optional class on
     // grp() marks a hint the container query in styles.css may shed when the
     // modal is too narrow for the full bar (priority tiers — see .seeker-foot).
     private buildFooter(parent: HTMLElement): void {
         const foot = parent.createDiv({ cls: 'seeker-foot' });
+        this.footerEl = foot;
         const grp = (build: (g: HTMLElement) => void, cls?: string): void => {
             const g = foot.createSpan({ cls: cls ? `seeker-foot-grp ${cls}` : 'seeker-foot-grp' });
             build(g);
@@ -1198,6 +1232,9 @@ export class SeekerSearchModal extends Modal {
             this.rows.pop()?.el.remove();
         }
 
+        // A taller first row raises the window's minimum height. Before the selection
+        // scrolls into view, which would otherwise scroll in the old, too low list.
+        this.windowFrame?.refresh();
         // Keep the selection in range (clamp toward the top), then paint it.
         this.selectedIndex = Math.min(Math.max(0, this.selectedIndex), this.shownCount - 1);
         this.applySelection();

@@ -57,6 +57,13 @@ const SEEKER_DOM = {
 	/** `src/result-map-divider.ts`: the list/map drag handle; the panel's drawn SVG. */
 	mapDivider: ".seeker-map-divider",
 	mapSvg: ".seeker-map-svg",
+	/** `src/search-window-frame.ts`: the window's drag strip and resize handles. */
+	windowStrip: ".seeker-window-strip",
+	windowHandle: ".seeker-window-resize",
+	foot: ".seeker-foot",
+	suggMenu: ".seeker-sugg",
+	simpleChip: ".seeker-simple-chip",
+	indexBanner: ".seeker-index-banner",
 	/** `src/similar-notes-view.ts`: the sidebar panel, its active-note line and list rows. */
 	similarView: ".seeker-similar-view",
 	similarSource: ".seeker-similar-view .seeker-similar-source",
@@ -152,6 +159,9 @@ let page: Page;
 test.beforeAll(async () => {
 	harness = await ObsidianHarness.launch();
 	page = harness.page;
+	// localStorage survives between runs (persistent user data): a failed run must
+	// not leave this one with a moved search window.
+	await resetSearchWindow();
 });
 
 test.afterAll(async () => {
@@ -714,6 +724,418 @@ test("e4. result map divider: dragging widens the map and re-lays it out, keeps 
 		await expect.poll(drawnMapWidth).toBeLessThan(draggedWidth);
 	} finally {
 		await closeModal();
+	}
+});
+
+// ── Movable, resizable search window (src/search-window-frame.ts) ───────────
+
+/** `VIEWPORT_MARGIN_PX`, `MIN_VISIBLE_WIDTH_PX`, `MIN_WINDOW_WIDTH_PX` in `src/search-window-geometry.ts`. */
+const WINDOW_MARGIN_PX = 8;
+const MIN_VISIBLE_WIDTH_PX = 200;
+const MIN_SEARCH_WINDOW_WIDTH_PX = 400;
+/** Larger than the harness window: a drag this long hits every limit. */
+const FAR_PX = 3000;
+/** A menu lower than this shows too few suggestions to be usable. */
+const MIN_USABLE_MENU_PX = 120;
+
+interface Rect { left: number; top: number; right: number; bottom: number; width: number; height: number }
+type ResizeHandle = "left" | "right" | "bottom" | "bottom-left" | "bottom-right";
+
+async function resetSearchWindow(): Promise<void> {
+	await page.evaluate((id) => (window as unknown as { app: any }).app.plugins.plugins[id].resetSearchWindow(), PLUGIN_ID);
+}
+
+/** Cleanup in any state, so that it never hides the failure of the test itself. */
+async function closeSearchWindow(): Promise<void> {
+	// A menu left open by a failed test swallows the first Escape.
+	for (let i = 0; i < 3 && (await page.locator(SEEKER_DOM.modal).isVisible()); i++) await page.keyboard.press("Escape");
+	await resetSearchWindow();
+}
+
+function savedSearchWindow(): Promise<{ position?: { left: number; top: number }; width?: number; height?: number }> {
+	return page.evaluate((id) => (window as unknown as { app: any }).app.plugins.plugins[id].searchWindowStore.load(), PLUGIN_ID);
+}
+
+function rectOf(selector: string): Promise<Rect> {
+	return page.locator(selector).first().evaluate((el) => {
+		const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+		return { left, top, right, bottom, width, height };
+	});
+}
+
+const windowRect = (): Promise<Rect> => rectOf(SEEKER_DOM.modal);
+const viewport = (): Promise<{ width: number; height: number }> =>
+	page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+
+/** Presses the middle of the part of `selector` that is on screen, and drags it by (dx, dy). */
+async function pressAndDrag(selector: string, dx: number, dy: number): Promise<void> {
+	const [box, view] = [await rectOf(selector), await viewport()];
+	const x = (Math.max(0, box.left) + Math.min(view.width, box.right)) / 2;
+	const y = (Math.max(0, box.top) + Math.min(view.height, box.bottom)) / 2;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x + dx, y + dy, { steps: DRAG_STEPS });
+}
+
+async function moveWindowBy(dx: number, dy: number): Promise<void> {
+	await pressAndDrag(SEEKER_DOM.windowStrip, dx, dy);
+	await page.mouse.up();
+}
+
+async function resizeWindowBy(handle: ResizeHandle, dx: number, dy: number): Promise<void> {
+	await pressAndDrag(`${SEEKER_DOM.windowHandle}.is-${handle}`, dx, dy);
+	await page.mouse.up();
+}
+
+/** Asserts the first result row and the footer are fully visible inside the window. */
+async function expectFirstResultFullyVisible(): Promise<void> {
+	const [row, list, foot, win, view] = [
+		await rectOf(SEEKER_DOM.resultRow), await rectOf(".seeker-results"), await rectOf(SEEKER_DOM.foot),
+		await windowRect(), await viewport(),
+	];
+	expect(row.top).toBeGreaterThanOrEqual(list.top);
+	expect(row.bottom).toBeLessThanOrEqual(list.bottom + 1);
+	expect(list.bottom).toBeLessThanOrEqual(foot.top + 1);
+	expect(foot.bottom).toBeLessThanOrEqual(win.bottom);
+	expect(win.bottom).toBeLessThanOrEqual(view.height);
+}
+
+/** Asserts the open suggestion menu is inside the window and tall enough to use. */
+async function expectMenuUsable(): Promise<void> {
+	await expect(page.locator(SEEKER_DOM.suggMenu)).toBeVisible();
+	const [menu, win] = [await rectOf(SEEKER_DOM.suggMenu), await windowRect()];
+	expect(menu.bottom).toBeLessThanOrEqual(win.bottom);
+	expect(menu.height).toBeGreaterThanOrEqual(MIN_USABLE_MENU_PX);
+}
+
+test("w1. search window: dragging its top moves it, keeps typing focus and the automatic height, and it reopens there", async ({}, testInfo) => {
+	await openModal();
+	try {
+		const before = await windowRect();
+		await page.screenshot({ path: testInfo.outputPath("window-default.png") });
+		// WHEN the strip is dragged (released over the backdrop side of the window)
+		await moveWindowBy(-20, 60);
+		// THEN the window moved by the drag, with the same size, and stayed open
+		const moved = await windowRect();
+		expect(Math.abs(moved.left - (before.left - 20))).toBeLessThanOrEqual(1);
+		expect(Math.abs(moved.top - (before.top + 60))).toBeLessThanOrEqual(1);
+		expect(Math.abs(moved.width - before.width)).toBeLessThanOrEqual(1);
+		expect(Math.abs(moved.height - before.height)).toBeLessThanOrEqual(1);
+		expect(await isQueryFieldFocused()).toBe(true);
+		// AND only the place is remembered, so the size still follows the content
+		expect(await savedSearchWindow()).toEqual({ position: { left: moved.left, top: moved.top } });
+		await closeModal();
+		await openModal();
+		expect(await windowRect()).toEqual(moved);
+		await page.screenshot({ path: testInfo.outputPath("window-moved.png") });
+		// AND a double-click on the strip restores the default place
+		await page.locator(SEEKER_DOM.windowStrip).dblclick();
+		expect(await windowRect()).toEqual(before);
+		expect(await savedSearchWindow()).toEqual({});
+	} finally {
+		await closeSearchWindow();
+	}
+});
+
+test("w2. search window: each edge resizes it with the opposite edge fixed, the map follows, and it reopens at that size", async ({}, testInfo) => {
+	await openModal();
+	try {
+		await searchUntilMapReady("What does zipalign mean for a ROM?");
+		const start = await windowRect();
+		const startMap = await drawnMapWidth();
+		// GIVEN the full viewport width, beyond the default 94%
+		await resizeWindowBy("right", FAR_PX, 0);
+		await resizeWindowBy("left", -FAR_PX, 0);
+		const view = await viewport();
+		const wide = await windowRect();
+		expect(wide.left).toBe(0);
+		expect(wide.right).toBe(view.width);
+		// THEN the map was laid out again for the extra room
+		await expect.poll(drawnMapWidth).toBeGreaterThan(startMap + (view.width - start.width) - WIDTH_TOLERANCE_PX * 2);
+		// WHEN the bottom is dragged down past the default maximum height
+		await resizeWindowBy("bottom", 0, FAR_PX);
+		const tall = await windowRect();
+		expect(tall.top).toBe(wide.top);
+		expect(tall.bottom).toBe(view.height - WINDOW_MARGIN_PX);
+		await page.screenshot({ path: testInfo.outputPath("window-large-map.png") });
+		// WHEN a bottom corner makes it narrower than the map needs
+		await resizeWindowBy("bottom-left", 500, -150);
+		const small = await windowRect();
+		expect(small.right).toBe(tall.right);
+		expect(small.left).toBe(500);
+		expect(small.bottom).toBe(tall.bottom - 150);
+		// THEN the list takes over from the map
+		await expect(page.locator(".seeker-map")).toBeHidden();
+		await resizeWindowBy("bottom-right", -100, 20);
+		const last = await windowRect();
+		expect(last).toMatchObject({ left: small.left, top: small.top, right: small.right - 100, bottom: small.bottom + 20 });
+		expect(await isQueryFieldFocused()).toBe(true);
+		// AND it reopens exactly there, before any search
+		await closeModal();
+		await openModal();
+		expect(await windowRect()).toEqual(last);
+	} finally {
+		await closeSearchWindow();
+	}
+});
+
+test("w3. search window: it cannot be dragged away, whatever the direction", async ({}, testInfo) => {
+	await openModal();
+	try {
+		await page.keyboard.type("What does zipalign mean for a ROM?");
+		await waitForResults();
+		const view = await viewport();
+		for (const [dx, dy] of [[-FAR_PX, 0], [0, -FAR_PX], [FAR_PX, 0], [0, FAR_PX], [-FAR_PX, FAR_PX], [FAR_PX, -FAR_PX]]) {
+			await moveWindowBy(dx, dy);
+			const win = await windowRect();
+			const at = `drag=[${dx},${dy}]`;
+			expect(win.top, at).toBeGreaterThanOrEqual(WINDOW_MARGIN_PX);
+			expect(win.bottom, at).toBeLessThanOrEqual(view.height - WINDOW_MARGIN_PX);
+			expect(Math.min(win.right, view.width) - Math.max(win.left, 0), at).toBeGreaterThanOrEqual(MIN_VISIBLE_WIDTH_PX);
+			await expectFirstResultFullyVisible();
+			// The strip is on top where the user would grab it (nothing covers it).
+			const strip = await rectOf(SEEKER_DOM.windowStrip);
+			const grabX = (Math.max(0, strip.left) + Math.min(view.width, strip.right)) / 2;
+			expect(
+				await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className, [grabX, strip.top + 3]),
+				at,
+			).toContain("seeker-window-strip");
+		}
+		// The app itself did not scroll to the part that hangs over.
+		expect(await page.evaluate(() => [document.body.scrollLeft, document.documentElement.scrollLeft])).toEqual([0, 0]);
+		// GIVEN the lowest place, the automatic height is cut to the room there is
+		await moveWindowBy(40 - (await windowRect()).left, FAR_PX);
+		await page.screenshot({ path: testInfo.outputPath("window-lowest.png") });
+		// THEN the filter menu is still usable there
+		await page.locator(SEEKER_DOM.searchIcon).click();
+		await expectMenuUsable();
+		await page.screenshot({ path: testInfo.outputPath("window-lowest-menu.png") });
+		await page.keyboard.press("Escape");
+	} finally {
+		await closeSearchWindow();
+	}
+});
+
+/** A note whose row has every line a row can have; its long title and tags wrap or clip. */
+const TALL_ROW_ID = "tid_e2etallrow_e";
+const TALL_ROW_NOTE_PATH = "e2e tall row note with a very long title that does not fit on one line of a narrow search window.md";
+const TALL_ROW_CONTENT = `---
+id: ${TALL_ROW_ID}
+created: 2026-01-02
+tags: [e2etallrow/first, e2etallrow/second, e2etallrow/third, e2etallrow/fourth, e2etallrow/fifth]
+---
+# A heading that ends up in the breadcrumb line
+The snippet line of this row is long enough to be clipped at the right edge of the list, whatever its width is.
+`;
+
+test("w4. search window: the smallest size still shows one full result with every extra line, the banner and the footer", async ({}, testInfo) => {
+	await createAndIndexNote(TALL_ROW_NOTE_PATH, TALL_ROW_CONTENT);
+	// GIVEN every part that takes room is on: the simple-search chip and a banner
+	await page.evaluate((id) => {
+		const plugin = (window as unknown as { app: any }).app.plugins.plugins[id];
+		plugin.settings.directMatchRules = plugin.settings.directMatchRules.map((rule: object) => ({ ...rule, simpleSearch: true }));
+		plugin.indexNotice = () => ({ message: "Your index was built by an older version of Seeker. Reindex to get the best results.", tone: "warning", showAction: true });
+	}, PLUGIN_ID);
+	await openModal();
+	try {
+		// WHEN the still empty window is made as small as it goes
+		await resizeWindowBy("bottom-right", -FAR_PX, -FAR_PX);
+		expect((await windowRect()).width).toBe(MIN_SEARCH_WINDOW_WIDTH_PX);
+		// THEN the footer's hints fit the smallest width
+		expect(await page.locator(SEEKER_DOM.foot).evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+		// AND a result that needs more room than reserved gets it
+		await page.keyboard.type(TALL_ROW_ID);
+		await expect.poll(async () => (await waitForResults())[0]).toBe(titleOf(TALL_ROW_NOTE_PATH));
+		await expect(page.locator(SEEKER_DOM.simpleChip)).toBeVisible();
+		await expect(page.locator(SEEKER_DOM.indexBanner)).toBeVisible();
+		await expectFirstResultFullyVisible();
+		// AND shrinking again changes nothing: this is the minimum
+		const smallest = await windowRect();
+		await resizeWindowBy("bottom-right", -FAR_PX, -FAR_PX);
+		expect(await windowRect()).toEqual(smallest);
+		await expectFirstResultFullyVisible();
+		await page.screenshot({ path: testInfo.outputPath("window-minimum-worst-case.png") });
+		// AND at the bottom of the screen too
+		await moveWindowBy(0, FAR_PX);
+		await expectFirstResultFullyVisible();
+	} finally {
+		await page.evaluate((id) => {
+			const plugin = (window as unknown as { app: any }).app.plugins.plugins[id];
+			plugin.settings.directMatchRules = plugin.settings.directMatchRules.map((rule: object) => ({ ...rule, simpleSearch: false }));
+			delete plugin.indexNotice;
+		}, PLUGIN_ID);
+		await closeSearchWindow();
+		await deleteAndIndex(TALL_ROW_NOTE_PATH);
+	}
+});
+
+test("w5. search window: at the smallest size a plain result and the filter menu are usable", async ({}, testInfo) => {
+	await openModal();
+	try {
+		await page.keyboard.type("What does zipalign mean for a ROM?");
+		await waitForResults();
+		await resizeWindowBy("bottom-right", -FAR_PX, -FAR_PX);
+		await expectFirstResultFullyVisible();
+		await page.screenshot({ path: testInfo.outputPath("window-minimum.png") });
+		await page.locator(SEEKER_DOM.searchIcon).click();
+		await expectMenuUsable();
+		await page.screenshot({ path: testInfo.outputPath("window-minimum-menu.png") });
+		// The last row can be reached by scrolling the menu.
+		await page.locator(SEEKER_DOM.suggItem).last().scrollIntoViewIfNeeded();
+		await expect(page.locator(SEEKER_DOM.suggItem).last()).toBeInViewport({ ratio: 1 });
+		await page.keyboard.press("Escape");
+	} finally {
+		await closeSearchWindow();
+	}
+});
+
+test("w6. search window: releasing outside keeps it open, and closing it mid-drag saves nothing", async () => {
+	await openModal();
+	try {
+		// WHEN the window is made narrower and the pointer is released over the backdrop
+		const before = await windowRect();
+		await pressAndDrag(`${SEEKER_DOM.windowHandle}.is-right`, -FAR_PX, 200);
+		await page.mouse.up();
+		// THEN the window is still open
+		await expect(page.locator(SEEKER_DOM.modal)).toBeVisible();
+		expect((await windowRect()).left).toBe(Math.round(before.left));
+		const saved = await savedSearchWindow();
+		// WHEN Escape closes it in the middle of another drag
+		await pressAndDrag(SEEKER_DOM.windowStrip, 50, 50);
+		await closeModal();
+		await page.mouse.move(700, 500);
+		await page.mouse.up();
+		// THEN the last finished drag is what is remembered
+		expect(await savedSearchWindow()).toEqual(saved);
+		// WHEN the pointer capture is lost mid-drag
+		await openModal();
+		await page.locator(SEEKER_DOM.windowStrip).evaluate((el) => {
+			// The hover moves before the press hold no capture to release.
+			el.addEventListener("pointermove", (e) => {
+				const { pointerId, buttons } = e as PointerEvent;
+				if (buttons !== 0) el.releasePointerCapture(pointerId);
+			});
+		});
+		await pressAndDrag(SEEKER_DOM.windowStrip, 30, 40);
+		// THEN the drag is over and its place is saved, although the button is still down
+		const settled = await windowRect();
+		expect((await savedSearchWindow()).position).toEqual({ left: settled.left, top: settled.top });
+		await page.mouse.up();
+	} finally {
+		await closeSearchWindow();
+	}
+});
+
+test("w7. search window: a place saved on a larger monitor is pulled on screen, kept as saved, and Reset in the settings restores the default", async ({}, testInfo) => {
+	await openModal();
+	const defaultRect = await windowRect();
+	await closeModal();
+	// GIVEN a place and size from a much larger monitor
+	const fromLargeMonitor = { position: { left: 3600, top: 1700 }, width: 3000, height: 1800 };
+	await page.evaluate(
+		({ id, geometry }) => (window as unknown as { app: any }).app.plugins.plugins[id].searchWindowStore.save(geometry),
+		{ id: PLUGIN_ID, geometry: fromLargeMonitor },
+	);
+	try {
+		// WHEN the window opens here THEN it fits, and the saved place is untouched
+		await openModal();
+		const [win, view] = [await windowRect(), await viewport()];
+		expect(win.top).toBe(WINDOW_MARGIN_PX);
+		expect(win.bottom).toBe(view.height - WINDOW_MARGIN_PX);
+		expect(win.left).toBe(view.width - MIN_VISIBLE_WIDTH_PX);
+		expect(await savedSearchWindow()).toEqual(fromLargeMonitor);
+		await closeModal();
+		// WHEN the user clicks Reset in the settings
+		await page.evaluate((id) => {
+			const app = (window as unknown as { app: any }).app;
+			app.setting.open();
+			app.setting.openTabById(id);
+		}, PLUGIN_ID);
+		await expect(page.locator(".seeker-settings .seeker-status-metric").first()).toBeVisible();
+		const row = page.locator(".seeker-search-window-setting");
+		await expect(() => row.scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass();
+		await page.screenshot({ path: testInfo.outputPath("settings-search-window.png") });
+		await row.locator("button").click();
+		await page.evaluate(() => (window as unknown as { app: any }).app.setting.close());
+		// THEN the search window is back at its default place and size
+		await openModal();
+		expect(await windowRect()).toEqual(defaultRect);
+		await closeModal();
+	} finally {
+		await closeSearchWindow();
+	}
+});
+
+test("w8. search window: it follows a smaller Obsidian window and returns to its place when that grows back", async () => {
+	const full = await viewport();
+	await openModal();
+	try {
+		await resizeWindowBy("bottom-right", -100, 100);
+		await moveWindowBy(100, 60);
+		const placed = await windowRect();
+		const saved = await savedSearchWindow();
+		// WHEN the Obsidian window shrinks below the search window's size
+		await page.setViewportSize({ width: 800, height: 480 });
+		// THEN the search window fits in it, without forgetting its place
+		await expect.poll(async () => (await windowRect()).bottom).toBeLessThanOrEqual(480 - WINDOW_MARGIN_PX);
+		expect((await windowRect()).width).toBe(800);
+		expect(await savedSearchWindow()).toEqual(saved);
+		// AND it returns when the Obsidian window grows back
+		await page.setViewportSize(full);
+		await expect.poll(windowRect).toEqual(placed);
+	} finally {
+		await page.setViewportSize(full);
+		await closeSearchWindow();
+	}
+});
+
+test("w9. search window: in a popout it moves too, and a fixed part that grows still leaves room for a result", async () => {
+	const popoutOpened = page.context().waitForEvent("page");
+	await page.evaluate(() => {
+		const app = (window as unknown as { app: any }).app;
+		app.workspace.setActiveLeaf(app.workspace.openPopoutLeaf({ size: { width: 1100, height: 800 } }), { focus: true });
+	});
+	const popout = await popoutOpened;
+	try {
+		// Headless windows get no focus event, which is what makes Obsidian switch its active window.
+		await page.evaluate(() => {
+			const { win } = (window as unknown as { app: any }).app.workspace.activeLeaf.containerEl;
+			Object.assign(window, { activeWindow: win, activeDocument: win.document });
+		});
+		await harness.runCommand(SEARCH_COMMAND_ID);
+		const modal = popout.locator(SEEKER_DOM.modal);
+		await expect(modal).toBeVisible();
+		const drag = async (selector: string, dx: number, dy: number): Promise<void> => {
+			const box = (await popout.locator(selector).boundingBox())!;
+			const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+			await popout.mouse.move(x, y);
+			await popout.mouse.down();
+			await popout.mouse.move(x + dx, y + dy, { steps: DRAG_STEPS });
+			await popout.mouse.up();
+		};
+		// WHEN the window is moved
+		const before = (await modal.boundingBox())!;
+		await drag(SEEKER_DOM.windowStrip, 30, 40);
+		// THEN it follows the pointer
+		expect((await modal.boundingBox())!.y).toBeCloseTo(before.y + 40, 0);
+		// WHEN it has its smallest height and the footer grows
+		await drag(`${SEEKER_DOM.windowHandle}.is-bottom`, 0, -FAR_PX);
+		const smallest = (await modal.boundingBox())!.height;
+		const added = await popout.locator(SEEKER_DOM.foot).evaluate((el: HTMLElement) => {
+			const height = el.offsetHeight;
+			el.style.height = "100px";
+			return el.offsetHeight - height;
+		});
+		// THEN the window grows with it (the popout's own ResizeObserver fires)
+		await expect.poll(async () => (await modal.boundingBox())!.height).toBe(smallest + added);
+		await popout.keyboard.press("Escape");
+	} finally {
+		await page.evaluate(() => {
+			const w = window as unknown as { app: any };
+			Object.assign(window, { activeWindow: window, activeDocument: document });
+			w.app.workspace.activeLeaf.detach();
+		});
+		await resetSearchWindow();
 	}
 });
 

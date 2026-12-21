@@ -39,6 +39,7 @@ import { IndexStore, indexDbPrefix } from './index-store';
 import { SeekerLogger } from './logger';
 import { Forensics } from './forensics';
 import { RecentSearches } from './recents';
+import { SearchWindowStore } from './search-window-geometry';
 import { SearchOrchestrator, driftRecoveryDecision, type RecencyOverride } from './search';
 import type { IndexProgressListener } from './index-progress';
 import { SeekerSearchModal, isTitleNav, type IndexBanner } from './search-modal';
@@ -239,6 +240,7 @@ export default class SeekerPlugin extends Plugin {
     // Recent searches (see recents.ts) — per-device localStorage, same
     // manifest-id + vault scoping as forensics. Null only during early onload.
     private recents: RecentSearches | null = null;
+    private searchWindowStore: SearchWindowStore | null = null;
     // Palette ids of the currently registered custom search commands, so a save
     // can remove the old set before adding the new one (renames/deletes leave no
     // stale palette entries).
@@ -420,6 +422,7 @@ export default class SeekerPlugin extends Plugin {
         // co-installed build's history separate, vault scope keeps two vaults
         // on one iOS origin from bleeding queries into each other.
         this.recents = new RecentSearches(`${this.manifest.id}:${vaultScope}`);
+        this.searchWindowStore = new SearchWindowStore(`${this.manifest.id}:${vaultScope}`);
         const crash = this.forensics.bootInspect();
         if (crash) {
             // Forensics: always persist the classified crash to the per-device
@@ -1977,6 +1980,11 @@ export default class SeekerPlugin extends Plugin {
         }
     }
 
+    // Settings → Display: forget where the user left the search window.
+    resetSearchWindow(): void {
+        this.searchWindowStore?.reset();
+    }
+
     private openSearchModal(initialQuery = ''): void {
         this.pushTaskContext('search');
         try {
@@ -1993,6 +2001,7 @@ export default class SeekerPlugin extends Plugin {
                 initialQuery,
                 this.recents,
                 () => this.saveSettings(),
+                this.searchWindowStore,
             ).open();
         } catch (e) {
             // Synchronous failure path (rare — only if the Modal ctor throws).
