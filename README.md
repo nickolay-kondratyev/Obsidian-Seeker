@@ -118,7 +118,9 @@ Under **Settings → Seeker → Folder aliases** you can map a short folder word
 
 ## Exact file names
 
-Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It applies to searches without filters, and lists at most five files that share the name.
+Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It lists at most five files that share the name.
+
+It works with filters too: `opened-after:7d tmp` lists `tmp.md` only if it passes that filter (see [Filters](#filters)). A filtered match must be indexed. It appears a moment later when the index is still being read, or when the search excludes a word (`-draft`).
 
 ## Direct matches and simple search
 

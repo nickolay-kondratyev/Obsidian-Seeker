@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { FILE_NAME_MATCH_MAX, selectFileNameMatches, type NamedFile } from './file-name-match';
+import { FILE_NAME_MATCH_MAX, filesNamed, leadingFileNameMatches, type NamedFile } from './file-name-match';
 
 function file(path: string, mtime = 0): NamedFile {
     const name = path.split('/').pop()!;
@@ -7,7 +7,7 @@ function file(path: string, mtime = 0): NamedFile {
     return { path, name, basename: name.slice(0, dot), extension: name.slice(dot + 1), stat: { mtime } };
 }
 const paths = (files: NamedFile[], text: string, eligible: (p: string) => boolean = () => true): string[] =>
-    selectFileNameMatches(files, text, eligible).map(f => f.path);
+    leadingFileNameMatches(filesNamed(files, text).filter(f => eligible(f.path))).map(f => f.path);
 
 describe('GIVEN files whose names resemble the query', () => {
     const files = [file('a/tmp.md'), file('tmp2.md'), file('my tmp.md')];

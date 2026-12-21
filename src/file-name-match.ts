@@ -1,9 +1,10 @@
 // Exact file-name matches: the query IS the name of a file ("tmp" → tmp.md).
 //
-// Read from the live vault file list, not the index, so the search modal can list
-// the file on the keystroke, before the debounce, the model load and the index
-// read. Pure and Obsidian-free. SearchOrchestrator.fileNameMatches wires it, and
-// search() pins the same files first, so the early row never moves.
+// Read from the live vault file list, so the search modal can list the file on the
+// keystroke, before the debounce and the model load. Pure and Obsidian-free.
+// SearchOrchestrator.fileNameMatches wires it (and applies the query's filters
+// between the two steps below), and search() pins the same files first, so the
+// early row never moves.
 
 // Many folders can hold a file with one name (README, index). A few lead; the
 // others rank normally, so they cannot push out every other result.
@@ -26,18 +27,19 @@ function normalizeName(name: string): string {
     return name.normalize('NFC').toLowerCase().trim();
 }
 
-// Files whose name, with or without the extension, equals `text`. Notes first,
-// then most recently modified, then path; capped at FILE_NAME_MATCH_MAX.
-export function selectFileNameMatches<T extends NamedFile>(
-    files: readonly T[],
-    text: string,
-    isEligible: (path: string) => boolean,
-): T[] {
+// Step 1: ALL files whose name, with or without the extension, equals `text`.
+export function filesNamed<T extends NamedFile>(files: readonly T[], text: string): T[] {
     const wanted = normalizeName(text);
     if (wanted === '') return [];
+    return files.filter(f => normalizeName(f.basename) === wanted || normalizeName(f.name) === wanted);
+}
+
+// Step 2: the ones to list. Notes first, then most recently modified, then path;
+// capped at FILE_NAME_MATCH_MAX. Drop ineligible files BEFORE this call, so they
+// cannot use up a slot.
+export function leadingFileNameMatches<T extends NamedFile>(eligible: readonly T[]): T[] {
     const isNote = (f: T): number => (f.extension === 'md' ? 0 : 1);
-    return files
-        .filter(f => (normalizeName(f.basename) === wanted || normalizeName(f.name) === wanted) && isEligible(f.path))
+    return [...eligible]
         .sort((a, b) => isNote(a) - isNote(b) || b.stat.mtime - a.stat.mtime || (a.path < b.path ? -1 : 1))
         .slice(0, FILE_NAME_MATCH_MAX);
 }

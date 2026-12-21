@@ -100,6 +100,8 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **e8.** File-name match (`src/file-name-match.ts`): with search blocked, typing a
   note's exact name lists it with the "File name match" badge and the
   "Searching the rest…" line; it stays first once search is released, and Enter opens it.
+- **e8b.** The same with a filter: an `opened-after:7d` pill keeps the note listed while
+  search is blocked and first after; a `.canvas` filter shows no row, before or after.
 
 Removal-from-index tests (drive Seeker's REAL incremental path — a vault
 create/delete/modify fires the plugin's own vault-event handlers, which enqueue
