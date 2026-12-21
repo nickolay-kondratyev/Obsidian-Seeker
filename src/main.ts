@@ -1,6 +1,7 @@
 // Seeker plugin entry. Palette commands (see the "Commands" block in onload for
 // why reindex/diagnostics are deliberately NOT commands):
-//   1. seeker:search                   — open the search modal
+//   1. seeker:search                   — open the search modal (also the
+//                                        left-ribbon binoculars button)
 //   2. seeker:search-in-current-folder — same modal, prefilled with a path:
 //                                        filter for the active file's folder
 //   3. seeker:search-opened-today      — same modal, prefilled with `opened-after:0d`
@@ -38,6 +39,7 @@ import { IndexStore, indexDbPrefix } from './index-store';
 import { SeekerLogger } from './logger';
 import { Forensics } from './forensics';
 import { RecentSearches } from './recents';
+import { SearchWindowStore } from './search-window-geometry';
 import { SearchOrchestrator, driftRecoveryDecision, type RecencyOverride } from './search';
 import type { IndexProgressListener } from './index-progress';
 import { SeekerSearchModal, isTitleNav, type IndexBanner } from './search-modal';
@@ -66,6 +68,10 @@ import { effectiveOcrLangs } from './ocr-langs';
 import type { OcrEngine } from './ocr-cache';
 import { OpenHistoryStore } from './open-history';
 import type { LongTaskEntry, MemoryPressureEntry, StorageSnapshotEntry, EvictionSuspectedEntry, AppLocalFetchEntry } from './types';
+
+// In the Lucide set Obsidian bundles at our minAppVersion (1.12.7); e2e a2 checks it draws.
+const SEARCH_RIBBON_ICON = 'binoculars';
+const SEARCH_RIBBON_TOOLTIP = 'Search with Seeker';
 
 // Long-task threshold. PerformanceObserver fires for any task ≥50 ms by spec,
 // but at that floor we'd flood the log. 250 ms is the rough threshold above
@@ -234,6 +240,7 @@ export default class SeekerPlugin extends Plugin {
     // Recent searches (see recents.ts) — per-device localStorage, same
     // manifest-id + vault scoping as forensics. Null only during early onload.
     private recents: RecentSearches | null = null;
+    private searchWindowStore: SearchWindowStore | null = null;
     // Palette ids of the currently registered custom search commands, so a save
     // can remove the old set before adding the new one (renames/deletes leave no
     // stale palette entries).
@@ -415,6 +422,7 @@ export default class SeekerPlugin extends Plugin {
         // co-installed build's history separate, vault scope keeps two vaults
         // on one iOS origin from bleeding queries into each other.
         this.recents = new RecentSearches(`${this.manifest.id}:${vaultScope}`);
+        this.searchWindowStore = new SearchWindowStore(`${this.manifest.id}:${vaultScope}`);
         const crash = this.forensics.bootInspect();
         if (crash) {
             // Forensics: always persist the classified crash to the per-device
@@ -580,6 +588,10 @@ export default class SeekerPlugin extends Plugin {
             name: 'Search',
             callback: () => this.openSearchModal(),
         });
+
+        // One-click search from the left ribbon. Binoculars, not the usual
+        // magnifier, so it stands apart from core search and other search plugins.
+        this.addRibbonIcon(SEARCH_RIBBON_ICON, SEARCH_RIBBON_TOOLTIP, () => this.openSearchModal());
 
         // Scope the search to the active file's folder and below by prefilling
         // the same `path:"<folder>/*"` filter a user could type (the modal
@@ -1968,6 +1980,11 @@ export default class SeekerPlugin extends Plugin {
         }
     }
 
+    // Settings → Display: forget where the user left the search window.
+    resetSearchWindow(): void {
+        this.searchWindowStore?.reset();
+    }
+
     private openSearchModal(initialQuery = ''): void {
         this.pushTaskContext('search');
         try {
@@ -1984,6 +2001,7 @@ export default class SeekerPlugin extends Plugin {
                 initialQuery,
                 this.recents,
                 () => this.saveSettings(),
+                this.searchWindowStore,
             ).open();
         } catch (e) {
             // Synchronous failure path (rare — only if the Modal ctor throws).

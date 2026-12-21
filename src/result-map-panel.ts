@@ -50,10 +50,14 @@ export function resultMapAvailable(a: ResultMapAvailability): boolean {
     return !a.isMobile && a.showResultMap;
 }
 
-// Is the window wide enough for the map? False → no panel, today's modal width.
-// Re-checked on window resize only, never per result set, so the modal's width
+// Is there room for the map? False → no panel, today's modal width.
+// `chosenModalWidth` is the width the user resized the search window to; null = the
+// default width, which follows the Obsidian window. A chosen width needs what the
+// default modal has at the threshold, so list and map are never squashed.
+// Re-checked on a resize only, never per result set, so the modal's width
 // (and the query field's position) holds still while searching.
-export function resultMapFits(windowWidth: number): boolean {
+export function resultMapFits(windowWidth: number, chosenModalWidth: number | null = null): boolean {
+    if (chosenModalWidth !== null) return chosenModalWidth >= MIN_WINDOW_WIDTH_FOR_MAP_PX * MAP_MODAL_VIEWPORT_SHARE;
     return windowWidth >= MIN_WINDOW_WIDTH_FOR_MAP_PX;
 }
 
@@ -126,8 +130,10 @@ export class ResultMapPanel {
     private readonly win: Window;
     // Pending debounced re-layout after a window resize; 0 = none.
     private resizeTimer = 0;
-    // Does the window fit the map? Null until the first layout.
+    // Is there room for the map? Null until the first layout.
     private wide: boolean | null = null;
+    // The width the user resized the search window to; null = default width.
+    private chosenModalWidth: number | null = null;
     // Simple-search suppression: map, divider and vector loading are off; the
     // modal stays wide so the query field holds still and the list takes the body.
     private suppressed = false;
@@ -168,7 +174,8 @@ export class ResultMapPanel {
                 this.graph.relayout();
             },
         });
-        // The modal only resizes with its window; re-lay out once that settles.
+        // Re-lay out once a window resize settles. A resize of the modal itself
+        // arrives through setChosenModalWidth and relayout.
         this.win.addEventListener('resize', this.onWindowResize);
         this.applyFit();
     }
@@ -229,16 +236,28 @@ export class ResultMapPanel {
         this.graph.setSelected(resultIndex);
     }
 
+    // The user is resizing the search window (called per pointer move): only a
+    // crossing of the threshold draws. Call relayout() when the drag ends.
+    setChosenModalWidth(width: number | null): void {
+        this.chosenModalWidth = width;
+        this.applyFit();
+    }
+
+    // Redraw the graph for the panel's current size.
+    relayout(): void {
+        this.graph.relayout();
+    }
+
     private onWindowResized(): void {
         const wasWide = this.wide;
         this.applyFit();
         // Crossing the threshold already redrew (or hid) the map.
-        if (this.wide === wasWide) this.graph.relayout();
+        if (this.wide === wasWide) this.relayout();
     }
 
-    // Shows or hides the map (and widens the modal) for the current window width.
+    // Shows or hides the map (and widens the modal) for the current width.
     private applyFit(): void {
-        const wide = resultMapFits(this.win.innerWidth);
+        const wide = resultMapFits(this.win.innerWidth, this.chosenModalWidth);
         if (wide === this.wide) return;
         this.setWide(wide);
         this.render();

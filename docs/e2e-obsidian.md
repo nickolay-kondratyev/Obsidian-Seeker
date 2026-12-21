@@ -26,6 +26,7 @@ here. Plan of record: ticket `nid_t5n3efu9vt5yk1drwg27q2uog_e`.
 One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 
 - **a.** `seeker:search` opens the modal with the query field focused.
+- **a2.** Clicking the left-ribbon button (binoculars icon) opens the same modal.
 - **b.** Fresh vault, no typing: the "Your vault isn’t indexed yet" onboarding shows.
 - **c.** `runFullReindex({ skipConfirm: true })` completes and its last progress
   message reports every vault note indexed — the corpus (150) plus the two dated
@@ -72,6 +73,17 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   re-lays the map out wider, keeps focus in the query field (ArrowDown still moves
   the highlight), saves the list width, keeps it across a modal reopen, and a
   double-click resets it (leaving the default split for later tests).
+- **w1–w9.** The movable, resizable search window (`src/search-window-frame.ts`),
+  with real mouse drags; each test resets the window and asserts on measured rects:
+  - w1 move, reopen at the same place, double-click resets; w2 resize from the edges
+    and corners, the map re-lays out or hides, reopen at the same size;
+  - w3 over-drag in every direction stays on screen; w4 the smallest window fully
+    shows a worst-case first row with the banner, the simple-search chip and the
+    footer; w5 the filter menu is usable at that size;
+  - w6 a release over the backdrop, a close mid-drag, a lost pointer capture;
+    w7 a place saved on a larger monitor, and the settings reset; w8 the Obsidian
+    window shrinks and grows back; w9 it moves in a popout, where the minimum height
+    follows a growing footer.
 - **e5.** The similar-notes panel (`src/similar-notes-view.ts`): with a corpus note
   open, `seeker:open-similar-notes` opens the panel showing that note's title, the
   map reaches `ready` with one node per listed note (the note itself never

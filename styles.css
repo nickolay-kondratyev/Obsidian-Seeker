@@ -29,6 +29,116 @@
     overflow: hidden;
 }
 
+/* ---- movable + resizable window (desktop, search-window-frame.ts) ----
+ *
+ * `.is-movable` is on every desktop window and only adds the strip and handles.
+ * `.is-placed` comes with the first move or resize: the window leaves the centred
+ * layout for the --seeker-window-* variables, which the frame has already clamped to
+ * the viewport. Width and height stay automatic until the user sets that dimension
+ * (`.is-width-set` / `.is-height-set`). */
+.seeker-modal.is-movable.modal {
+    /* The resize handles reach outside the border, so the list's scrollbar stays
+       free; the content clips to the rounded corners instead (14px - 1px border). */
+    overflow: visible;
+    /* The window may sit over Obsidian's title bar, which would take the drag. */
+    -webkit-app-region: no-drag;
+}
+.seeker-modal.is-movable .modal-content {
+    border-radius: 13px;
+    corner-shape: inherit;
+}
+
+/* A window hanging over the right side must not make the app scroll sideways. */
+.modal-container.seeker-modal-container.has-placed-window {
+    overflow: clip;
+}
+.seeker-modal.is-movable.is-placed.modal {
+    position: absolute;
+    left: var(--seeker-window-left);
+    top: var(--seeker-window-top);
+    margin: 0;
+    max-height: var(--seeker-window-max-height);
+}
+.seeker-modal.is-movable.is-width-set.modal {
+    width: var(--seeker-window-width);
+    max-width: none;
+}
+.seeker-modal.is-movable.is-height-set.modal {
+    height: var(--seeker-window-height);
+    min-height: 0;
+    max-height: none;
+}
+.seeker-modal.is-placed .modal-content {
+    max-height: none;
+}
+
+/* The query row's 14px top padding, so nothing shifts. The search icon and the close
+   button reach into it and stay on top. */
+.seeker-window-strip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 14px;
+    z-index: 1;
+    cursor: grab;
+    touch-action: none;
+}
+.seeker-window-strip.is-dragging {
+    cursor: grabbing;
+}
+.seeker-window-strip::before {
+    content: "";
+    position: absolute;
+    top: 5px;
+    left: 50%;
+    width: 36px;
+    height: 4px;
+    margin-left: -18px;
+    border-radius: 2px;
+    background: var(--background-modifier-border-hover);
+    transition: background-color 120ms ease;
+}
+.seeker-window-strip:hover::before,
+.seeker-window-strip.is-dragging::before {
+    background: var(--interactive-accent);
+}
+.seeker-modal.is-movable .seeker-mag {
+    position: relative;
+    z-index: 2;
+}
+
+/* Mostly outside the border: only 2px cover the content (and its scrollbar). */
+.seeker-window-resize {
+    position: absolute;
+    z-index: 3;
+    touch-action: none;
+}
+.seeker-window-resize.is-left,
+.seeker-window-resize.is-right {
+    top: 14px;
+    bottom: 10px;
+    width: 9px;
+    cursor: ew-resize;
+}
+.seeker-window-resize.is-left { left: -7px; }
+.seeker-window-resize.is-right { right: -7px; }
+.seeker-window-resize.is-bottom {
+    left: 10px;
+    right: 10px;
+    bottom: -7px;
+    height: 9px;
+    cursor: ns-resize;
+}
+.seeker-window-resize.is-bottom-left,
+.seeker-window-resize.is-bottom-right {
+    bottom: -7px;
+    width: 17px;
+    height: 17px;
+}
+.seeker-window-resize.is-bottom-left { left: -7px; cursor: nesw-resize; }
+.seeker-window-resize.is-bottom-right { right: -7px; cursor: nwse-resize; }
+
 /* ---- mobile shell: full-width, keyboard-aware height ----
  *
  * The desktop sizing above is `vh`-based (74vh tall, pinned 11vh down). On mobile
@@ -469,6 +579,21 @@
    inside the modal's own cap on short viewports. */
 .seeker-modal:not(.seeker-mobile) .modal-content.seeker-sugg-open {
     min-height: min(380px, 74vh);
+}
+/* A moved or resized window: the reserve stays within the room below its top, a
+   height the user set is kept, and the menu scrolls inside what is left under the
+   query row (14px = borders + the menu's gaps). */
+.seeker-modal.is-movable.is-placed .modal-content.seeker-sugg-open {
+    min-height: min(380px, var(--seeker-window-max-height) - 2px);
+}
+.seeker-modal.is-movable.is-height-set .modal-content.seeker-sugg-open {
+    min-height: 0;
+}
+.seeker-modal.is-placed .seeker-sugg {
+    max-height: min(280px, min(380px, var(--seeker-window-max-height)) - var(--seeker-window-query-height) - 14px);
+}
+.seeker-modal.is-placed.is-height-set .seeker-sugg {
+    max-height: min(280px, var(--seeker-window-height) - var(--seeker-window-query-height) - 14px);
 }
 /* Mobile needs the SAME reserve, or the absolutely-positioned dropdown overflows the
    collapsed content box and `overflow:hidden` clips the lower suggestions (and any
@@ -1087,6 +1212,18 @@
     min-height: min(440px, 56vh);
 }
 
+/* In a moved or resized window that floor is only a wish: a zero-width spacer asks
+   for it, but the row still shrinks to the room there is, so the footer stays visible. */
+.seeker-modal.seeker-has-map.is-placed .seeker-body {
+    min-height: 0;
+}
+.seeker-modal.seeker-has-map.is-placed:not(.is-height-set) .seeker-body::before {
+    content: "";
+    flex: none;
+    width: 0;
+    height: min(440px, 56vh);
+}
+
 /* The map's share of the modal's list + map row. */
 .seeker-body > .seeker-map {
     flex: 1 1 0;
@@ -1293,6 +1430,11 @@
     border: 1px solid var(--background-modifier-border);
     border-radius: var(--radius-m);
     box-shadow: var(--shadow-s);
+}
+/* A low window: the popover scrolls instead of being cut off (40px top + 8px gap). */
+.seeker-modal.is-placed .seeker-map-tuning {
+    max-height: calc(100% - 48px);
+    overflow-y: auto;
 }
 .seeker-map-tuning-title {
     font-size: var(--font-ui-smaller);

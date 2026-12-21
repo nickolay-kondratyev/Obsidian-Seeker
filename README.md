@@ -25,7 +25,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 
 1. Install the Seeker plugin in your vault and enable it.
 2. In Seeker's settings, click **Build index**. Seeker scans your vault (typically 1–3 minutes; longer for very large vaults).
-3. Run the **Search** command and start typing.
+3. Click the binoculars icon in the left ribbon (or run the **Search** command) and start typing.
 
 The first index downloads the embedding model once per device (see [Network use](#network-use)).
 
@@ -33,7 +33,7 @@ The first index downloads the embedding model once per device (see [Network use]
 
 | Command | What it does |
 |---|---|
-| **Search** | Search the whole vault. |
+| **Search** | Search the whole vault. The binoculars icon in the left ribbon does the same. |
 | **Search in current folder** | Search only the active note's folder and its subfolders. Opens search with the folder pre-activated as a `path:"Folder/*"` filter pill you can remove; type words straight after it. |
 | **Search: opened today** | List the notes you opened today (on any of your devices), most recent first. Opens search with `opened-after:0d` pre-activated as a filter pill; type words straight away to search within them. |
 | **Search: opened in last 7 days** | Same, for today and the 7 days before it (`opened-after:7d`). |
@@ -68,6 +68,10 @@ Inside the search window:
 
 With the mouse: click opens, `Cmd/Ctrl`-click opens in a new tab, `Shift`-click inserts a link.
 
+## Search window size and position
+
+On desktop, drag the top edge of the search window to move it, or its sides, bottom or bottom corners to resize it. It reopens the way you left it on that device. To go back to the default, double-click the top edge or use **Settings → Display → Reset window**.
+
 ## Result map
 
 On desktop, the search window shows your results as a map next to the list:
@@ -77,7 +81,7 @@ On desktop, the search window shows your results as a map next to the list:
 - **Grey = not grouped** — a result unlike the others.
 - Lines connect notes that are similar to each other. Moving through the list highlights the matching node, and clicking a node opens it.
 
-The map shows when the Obsidian window is wide enough. Drag the divider to resize it, or use the tuning icon in the map's corner to adjust grouping and layout live. Turn it off under **Settings → Display → Show result map**.
+The map shows when the Obsidian window is wide enough, and hides when you make the search window narrow. Drag the divider to resize it, or use the tuning icon in the map's corner to adjust grouping and layout live. Turn it off under **Settings → Display → Show result map**.
 
 ## Similar notes
 

@@ -38,6 +38,18 @@ describe('resultMapFits', () => {
         expect(resultMapFits(MIN_WINDOW_WIDTH_FOR_MAP_PX - 1)).toBe(false);
     });
 
+    describe('GIVEN the user resized the search window', () => {
+        const minModalWidth = Math.ceil(MIN_WINDOW_WIDTH_FOR_MAP_PX * MAP_MODAL_VIEWPORT_SHARE);
+
+        it('does not fit in a narrow search window, however wide the Obsidian window', () => {
+            expect(resultMapFits(3000, minModalWidth - 1)).toBe(false);
+        });
+
+        it('fits in a wide search window, even when the default width would not', () => {
+            expect(resultMapFits(MIN_WINDOW_WIDTH_FOR_MAP_PX - 1, minModalWidth)).toBe(true);
+        });
+    });
+
     it('at the minimum window width the map-showing modal still holds the default list and map', () => {
         const modalWidth = MIN_WINDOW_WIDTH_FOR_MAP_PX * MAP_MODAL_VIEWPORT_SHARE;
         expect(modalWidth).toBeGreaterThanOrEqual(DEFAULT_LIST_WIDTH_PX + MIN_DEFAULT_MAP_WIDTH_PX);

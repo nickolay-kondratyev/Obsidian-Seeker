@@ -725,7 +725,8 @@ export class PillQueryField {
     // Last claimsEscape() reported to the host (see syncEscapeClaim).
     private escapeClaimed = false;
 
-    private rootEl: HTMLElement;
+    // The whole query row; the search window's frame measures it.
+    readonly rootEl: HTMLElement;
     private magEl: HTMLElement;
     private fieldEl: HTMLElement;
     private editEl: HTMLElement;
