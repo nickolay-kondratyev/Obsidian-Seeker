@@ -51,7 +51,7 @@ import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
 import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey } from './direct-match';
-import { selectFileNameMatches } from './file-name-match';
+import { filesNamed, leadingFileNameMatches } from './file-name-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
 
@@ -449,6 +449,13 @@ export class SearchOrchestrator {
     // Hand in the plugin's one open-history store (see the openHistory field).
     setOpenHistory(store: LastOpenedLookup | null): void {
         this.openHistory = store;
+        this.scopedTagsCache = null;
+    }
+
+    // Bring the open history up to date (startup load, peers' opens). Whatever
+    // judges `opened-after:` awaits it first; the synchronous paths cannot.
+    async refreshOpenHistory(): Promise<void> {
+        await this.openHistory?.refresh();
         this.scopedTagsCache = null;
     }
 
@@ -4037,9 +4044,10 @@ export class SearchOrchestrator {
         return rankSimilarNotes(queries, candidates, topK).map(toSimilarResult);
     }
 
-    // The ONE eligibility mask for a query (hybridSearch and directMatchResults
-    // share it, so a pinned note obeys exactly the filters a ranked one does).
-    private async querySelectionMask(frame: ResidentFrame, filters: QueryFilters | null, filterCtx: FilterContext): Promise<boolean[] | undefined> {
+    // The ONE eligibility mask for a query (hybridSearch, directMatchResults and
+    // judgedFileNameMatches share it, so a pinned note obeys exactly the filters a
+    // ranked one does). Row i of the mask = row i of `frame`.
+    private async querySelectionMask(frame: SelectionRows, filters: QueryFilters | null, filterCtx: FilterContext): Promise<boolean[] | undefined> {
         const matcher = filters ? compileMatcher(filters, filterCtx) : null;
         // buildSelectionMask folds frame liveness (validRows) AND the inline
         // filter into one mask, so a single downstream `mask` carries BOTH to
@@ -4078,8 +4086,9 @@ export class SearchOrchestrator {
     // The one public query entry (search modal, seeker:search CLI, open-top-result).
     // Simple-search queries (see isSimpleSearchQuery) run the model-free
     // simpleSearch path. Otherwise direct-match pins (direct-match.ts) lead, then
-    // the hybrid results minus the pinned notes, capped at topK. A query
-    // with no rule hit gets its exact file-name matches first instead. No pin → exactly hybridSearch's result. The log entry describes the search that ran.
+    // the hybrid results minus the pinned notes, capped at topK. A query with no
+    // rule hit gets its exact file-name matches first instead. No pin → exactly
+    // hybridSearch's result. The log entry describes the search that ran.
     async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const simple = this.simpleSearchPlan(query);
         if (simple) return this.simpleSearch(query, simple, topK);
@@ -4089,21 +4098,48 @@ export class SearchOrchestrator {
         // File-name matches lead: the modal already painted them first, and a row
         // that moves under the user's Enter opens the wrong note.
         const rankedByPath = new Map(ranked.map(r => [r.note_path, r]));
-        const named = this.fileNameMatches(query)
+        const named = (await this.judgedFileNameMatches(query))
             .map((r): ScoredChunk => ({ ...(rankedByPath.get(r.note_path) ?? r), fileNameMatch: true }));
         return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry };
     }
 
-    // Files whose name is exactly the query text (file-name-match.ts), as bare rows.
-    // Synchronous, live vault list only: no model, no index, so the modal calls it on
-    // every keystroke. Empty for a query with inline filters (they need the index to
-    // judge) and for a query with a direct-match word (that rule decides the top row).
-    fileNameMatches(query: string): ScoredChunk[] {
-        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
-        if (cleanedQuery === '' || filters) return [];
-        if (directMatchKeys(cleanedQuery, compileDirectMatchRules(this.settings.directMatchRules)).length > 0) return [];
-        return selectFileNameMatches(this.indexableFiles(), cleanedQuery, path => this.shouldIndex(path))
-            .map(fileNameResult);
+    // Files whose name is exactly the query text (file-name-match.ts), as bare rows:
+    // what can be listed NOW. Synchronous, no model and no I/O, so the modal calls it
+    // on every keystroke. [] = no such file. null = files have that name, but the
+    // query's filters cannot be judged now (frame not resident, index changing, or
+    // `-term`, which needs note bodies): show nothing and use judgedFileNameMatches.
+    fileNameMatches(query: string): ScoredChunk[] | null {
+        const { files, filters, filterCtx } = this.fileNameCandidates(query);
+        if (files.length === 0 || !filters) return fileNameResults(files);
+        const frame = this.currentFrame();
+        if (!frame || (filters.exclude?.length ?? 0) > 0) return null;
+        const rows = selectionRowsOf(frame, files);
+        const mask = buildSelectionMask(rows.orderedChunks, rows.validRows, rows.tombstoneCount, compileMatcher(filters, filterCtx));
+        return fileNameResults(filesWithSelectedRow(files, rows, mask));
+    }
+
+    // The same rows, judged by EVERY filter of the query: waits for the frame and the
+    // open history, and reads the bodies `-term` needs (of the same-named files only).
+    // search() pins these, so whatever fileNameMatches listed early keeps its place.
+    async judgedFileNameMatches(query: string): Promise<ScoredChunk[]> {
+        const { files, filters, filterCtx } = this.fileNameCandidates(query);
+        if (files.length === 0 || !filters) return fileNameResults(files);
+        if (filters.openedAfter) await this.refreshOpenHistory();
+        const frame = await this.ensureFrame();
+        if (!frame) return [];
+        const rows = selectionRowsOf(frame, files);
+        return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx)));
+    }
+
+    // Every searchable file with the query's exact name, before filters and the cap.
+    // None for a query with a direct-match word: that rule decides the top row.
+    private fileNameCandidates(query: string): { files: TFile[]; filters: QueryFilters | null; filterCtx: FilterContext } {
+        const filterCtx = this.buildFilterContext();
+        const { cleanedQuery, filters } = parseQuery(query, filterCtx);
+        const ruleDecides = directMatchKeys(cleanedQuery, compileDirectMatchRules(this.settings.directMatchRules)).length > 0;
+        const files = cleanedQuery === '' || ruleDecides ? []
+            : filesNamed(this.indexableFiles(), cleanedQuery).filter(f => this.shouldIndex(f.path));
+        return { files, filters, filterCtx };
     }
 
     // Classification shared by isSimpleSearchQuery / isModelFreeQuery / search():
@@ -4152,10 +4188,7 @@ export class SearchOrchestrator {
         const { filterCtx, parsed, mentionKeys, pinKeys } = plan;
         // `opened-after:` reads the open-history store; refresh before matching
         // (same as hybridSearch).
-        if (parsed.filters?.openedAfter) {
-            await this.openHistory?.refresh();
-            this.scopedTagsCache = null;
-        }
+        if (parsed.filters?.openedAfter) await this.refreshOpenHistory();
 
         const idbStart = performance.now();
         const frame = await this.ensureFrame();
@@ -4324,10 +4357,7 @@ export class SearchOrchestrator {
         // `opened-after:` reads the open-history store; the first search after
         // startup must not match against a not-yet-loaded (empty) view. Only
         // these searches pay the await.
-        if (filters?.openedAfter) {
-            await this.openHistory?.refresh();
-            this.scopedTagsCache = null;
-        }
+        if (filters?.openedAfter) await this.refreshOpenHistory();
 
         // ---- S0: resident-tier read ------------------------------------
         // listAllChunks is unavoidable: BM25 needs all chunks to build its
@@ -4860,6 +4890,13 @@ export class SearchOrchestrator {
             : null;
         this.bgStatsGen = this.coord.generation;
         return this.bgStatsCache;
+    }
+
+    // The resident frame if a search would use it as it is, else null. Never builds
+    // or waits (ensureFrame does).
+    private currentFrame(): ResidentFrame | null {
+        if (this.coord.currentDelta || this.frameCache?.generation !== this.coord.generation) return null;
+        return this.frameCache;
     }
 
     // Ensure the resident frame is built and matches dataGeneration. Returns
@@ -5747,6 +5784,36 @@ function fileNameResult(file: TFile): ScoredChunk {
         }),
         fileNameMatch: true,
     };
+}
+
+// Listed file-name matches, in order and capped, from the files that may be shown.
+function fileNameResults(eligible: readonly TFile[]): ScoredChunk[] {
+    return leadingFileNameMatches(eligible).map(fileNameResult);
+}
+
+// The part of the resident frame that decides whether a row may be selected.
+type SelectionRows = Pick<ResidentFrame, 'orderedChunks' | 'orderedIds' | 'validRows' | 'tombstoneCount'>;
+
+// The frame's rows of just these files. One pass over the frame, and only for a query
+// that names a file: a path → rows index is not worth its upkeep (measured: under 1 ms at 50k chunks).
+function selectionRowsOf(frame: ResidentFrame, files: readonly TFile[]): SelectionRows {
+    const paths = new Set(files.map(f => f.path));
+    const rows: SelectionRows = { orderedChunks: [], orderedIds: [], validRows: [], tombstoneCount: 0 };
+    frame.orderedChunks.forEach((chunk, i) => {
+        if (!paths.has(chunk.note_path)) return;
+        rows.orderedChunks.push(chunk);
+        rows.orderedIds.push(frame.orderedIds[i]);
+        rows.validRows.push(frame.validRows[i]);
+        if (!frame.validRows[i]) rows.tombstoneCount++;
+    });
+    return rows;
+}
+
+// A file passes when at least one of its rows is selected, as in the ranked results.
+// A file without rows (not indexed) cannot be judged, so it does not pass.
+function filesWithSelectedRow(files: readonly TFile[], rows: SelectionRows, mask: boolean[] | undefined): TFile[] {
+    const passing = new Set(rows.orderedChunks.filter((_, i) => !mask || mask[i]).map(c => c.note_path));
+    return files.filter(f => passing.has(f.path));
 }
 
 // Per-row selection mask = live rows (validRows) AND the optional inline-filter

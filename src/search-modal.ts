@@ -39,6 +39,9 @@ import { formatTimeAgo } from './relative-time';
 import { directMatchLabel, directMatchTooltip, mentionLabel, mentionTooltip } from './direct-match';
 import { FILE_NAME_MATCH_LABEL, FILE_NAME_MATCH_TOOLTIP } from './file-name-match';
 
+// The line below file-name matches while the search runs.
+const SEARCHING_REST_STATUS = 'Searching the rest of your vault…';
+
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
 // synchronous too, so every fired search is costly. A wider debounce drops the
@@ -301,12 +304,15 @@ export class SeekerSearchModal extends Modal {
     // The currently displayed, ordered results — the array the keyboard model
     // indexes into via `selectedIndex`.
     private currentResults: ScoredChunk[] = [];
-    // True while only the file-name matches of a still-unanswered query are listed
-    // (renderResults' pendingStatus). They are exact matches for THAT query only, so
+    // The query of which only the file-name matches are listed, its search still
+    // unanswered; else null. They are exact matches for THAT query only, so
     // scheduleSearch drops them as soon as the query no longer names a file.
-    private partialResultsShown = false;
+    private partialResultsQuery: string | null = null;
     // The query whose COMPLETE results are listed; null for a partial or empty list.
     private completeResultsQuery: string | null = null;
+    // What the current search waits for, or why it failed: the line below its
+    // file-name matches while they are the only rows.
+    private searchStatus = SEARCHING_REST_STATUS;
     // The highlighted row the keyboard model acts on. Driven by ↑/↓ (from the
     // field) and by mouse hover; clamped to the result count on every render.
     private selectedIndex = 0;
@@ -567,6 +573,8 @@ export class SeekerSearchModal extends Modal {
         // blocking the first query (the cold selectFetchMs / binary-scan /
         // BM25-fit cost). See warmIndex().
         this.warmIndex();
+        // The early file-name matches judge `opened-after:` without waiting.
+        void this.orchestrator.refreshOpenHistory();
 
         // Cold-start onboarding: probe the store off the critical path. If nothing is
         // indexed, swap the resting copy for "your vault isn't indexed yet" guidance.
@@ -824,7 +832,7 @@ export class SeekerSearchModal extends Modal {
         if (this.showEarlyFileNameMatches(query)) {
             // An older search still in flight must not paint over them.
             this.currentSearch++;
-        } else if (this.partialResultsShown) {
+        } else if (this.partialResultsQuery !== null) {
             // Typing on past a file name ("project" → "project plan"): Enter must not
             // open the file the shorter text named, nor may its search still land.
             this.currentSearch++;
@@ -840,23 +848,52 @@ export class SeekerSearchModal extends Modal {
     // rows and lose the row the user selected.
     private showEarlyFileNameMatches(query: string): boolean {
         if (this.completeResultsQuery === query.trim()) return false;
-        return this.showFileNameMatches(query, 'Searching the rest of your vault…');
+        return this.showFileNameMatches(query, SEARCHING_REST_STATUS);
     }
 
     // Paint the files named exactly like the query, with `status` on a line below
-    // them. False (nothing painted) when there are none.
+    // them. False (nothing painted) when there are none, or none can be judged yet.
     private showFileNameMatches(query: string, status: string): boolean {
-        const matches = this.orchestrator.fileNameMatches(query);
+        // Rows already listed for this query stay while its filters cannot be judged
+        // (`-term`, index changing): they passed when they were painted.
+        const listed = this.partialResultsQuery === query.trim() ? this.currentResults : [];
+        return this.paintFileNameMatches(query, this.orchestrator.fileNameMatches(query) ?? listed, status);
+    }
+
+    private paintFileNameMatches(query: string, matches: ScoredChunk[], status: string): boolean {
         if (matches.length === 0) return false;
         // The previous query's entry must not label a click on these rows.
         this.latestSearchEntry = null;
         this.renderResults(matches, status);
+        this.partialResultsQuery = query.trim();
         return true;
+    }
+
+    // Matches whose filters could not be judged on the keystroke: list them as soon as
+    // they are, ahead of the model load and the search, which take longer.
+    private async showLateFileNameMatches(query: string): Promise<void> {
+        if (this.orchestrator.fileNameMatches(query) !== null) return;
+        let matches: ScoredChunk[];
+        try {
+            matches = await this.orchestrator.judgedFileNameMatches(query);
+        } catch (e) {
+            // Logged here: no search follows when the model fails to load.
+            void this.logger.appendError('file-name-match:late', e).catch(() => {});
+            return;
+        }
+        // The typed query, not the search id: that changes only after the debounce.
+        if (this.closed || this.lastQuery.trim() !== query) return;
+        // Not over the complete results, new or re-emitted (see showEarlyFileNameMatches).
+        if (this.completeResultsQuery === query.trim()) return;
+        if (this.paintFileNameMatches(query, matches, this.searchStatus)) return;
+        // Rows kept while they could not be judged (showFileNameMatches) no longer pass.
+        if (this.partialResultsQuery === query) this.renderStatus(this.searchStatus);
     }
 
     // A search state message. It never removes the file-name matches: they stay
     // openable while the model loads, and when it or the search fails.
     private showSearchStatus(query: string, status: string): void {
+        this.searchStatus = status;
         if (!this.showFileNameMatches(query, status)) this.renderStatus(status);
     }
 
@@ -889,6 +926,9 @@ export class SeekerSearchModal extends Modal {
         // configured id) never wait for the model or fail because its load failed.
         const modelFree = this.orchestrator.isModelFreeQuery(query);
 
+        this.searchStatus = SEARCHING_REST_STATUS;
+        void this.showLateFileNameMatches(query);
+
         // Cold-start gate. On the warm path `modelReady` is true and we skip
         // straight to "Searching…". On the cold path we show a distinct status
         // so the user knows their query is held, not lost, then await the load.
@@ -914,6 +954,7 @@ export class SeekerSearchModal extends Modal {
 
         this.beginInFlight();
         try {
+            this.searchStatus = SEARCHING_REST_STATUS;
             if (!this.showEarlyFileNameMatches(query)) this.setSearching();
             const { results, entry } = await this.orchestrator.search(query, MAX_RESULTS);
             // Stale (a newer query landed) or the modal closed mid-search — in
@@ -1141,7 +1182,7 @@ export class SeekerSearchModal extends Modal {
     // clears the rows through here, so this is also where the result map clears.
     private clearRows(): void {
         this.resultMap?.clear();
-        this.partialResultsShown = false;
+        this.partialResultsQuery = null;
         this.completeResultsQuery = null;
         this.rows = [];
         // The recents DOM is emptied below; drop the keyboard model's mirror too.
@@ -1190,8 +1231,9 @@ export class SeekerSearchModal extends Modal {
         // too; this covers the non-empty reuse path.)
         container.querySelectorAll(':scope > .seeker-skeleton').forEach(el => el.remove());
         this.currentResults = results;
-        this.partialResultsShown = pendingStatus !== undefined;
-        this.completeResultsQuery = null; // runSearch sets it once the full set is listed
+        // The caller sets the one that applies once the rows are listed.
+        this.partialResultsQuery = null;
+        this.completeResultsQuery = null;
 
         if (results.length === 0) {
             this.clearRows();

@@ -1530,9 +1530,8 @@ test("e7. direct match: typing a note's frontmatter id lists that note first, la
 
 const FILE_NAME_NOTE_PATH = "tmp.md";
 
-test("e8. file-name match: typing a note's exact name lists it while the search still runs, and it stays first", async ({}, testInfo) => {
-	// GIVEN a note named "tmp", and a search that cannot finish until released
-	await createAndIndexNote(FILE_NAME_NOTE_PATH, "Scratch space for garden ideas and shopping lists, cleared every week.\n");
+/** Hold every search until the returned function runs, so a test sees the pending state. */
+async function blockSearch(): Promise<() => Promise<void>> {
 	await page.evaluate((pluginId) => {
 		const w = window as unknown as { app: any; releaseSearch: () => void };
 		const orchestrator = w.app.plugins.plugins[pluginId].orchestrator;
@@ -1542,6 +1541,17 @@ test("e8. file-name match: typing a note's exact name lists it while the search 
 			return Object.getPrototypeOf(this).search.apply(this, args);
 		};
 	}, PLUGIN_ID);
+	return () => page.evaluate((pluginId) => {
+		const w = window as unknown as { app: any; releaseSearch: () => void };
+		w.releaseSearch();
+		delete w.app.plugins.plugins[pluginId].orchestrator.search;
+	}, PLUGIN_ID);
+}
+
+test("e8. file-name match: typing a note's exact name lists it while the search still runs, and it stays first", async ({}, testInfo) => {
+	// GIVEN a note named "tmp", and a search that cannot finish until released
+	await createAndIndexNote(FILE_NAME_NOTE_PATH, "Scratch space for garden ideas and shopping lists, cleared every week.\n");
+	const releaseSearch = await blockSearch();
 	try {
 		await openModal();
 		// WHEN its name is typed
@@ -1555,7 +1565,7 @@ test("e8. file-name match: typing a note's exact name lists it while the search 
 		await expect(page.locator(".seeker-recents")).toHaveCount(0);
 		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-pending.png") });
 		// AND it is still first when the full results land
-		await page.evaluate(() => (window as unknown as { releaseSearch: () => void }).releaseSearch());
+		await releaseSearch();
 		await expect.poll(async () => (await resultTitles()).length, { timeout: RESULTS_TIMEOUT_MS }).toBeGreaterThan(1);
 		expect((await resultTitles())[0]).toBe("tmp");
 		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-done.png") });
@@ -1565,11 +1575,46 @@ test("e8. file-name match: typing a note's exact name lists it while the search 
 			.poll(() => page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path))
 			.toBe(FILE_NAME_NOTE_PATH);
 	} finally {
-		await page.evaluate((pluginId) => {
-			const w = window as unknown as { app: any; releaseSearch: () => void };
-			w.releaseSearch();
-			delete w.app.plugins.plugins[pluginId].orchestrator.search;
-		}, PLUGIN_ID);
+		await releaseSearch();
+	}
+});
+
+test("e8b. file-name match with a filter: a filter the note passes lists it while the search still runs, one it fails never does", async ({}, testInfo) => {
+	// GIVEN the note "tmp" of e8, opened there just now, and a search that cannot finish until released
+	const releaseSearch = await blockSearch();
+	const pendingBadge = page.locator(SEEKER_DOM.resultDirectBadge, { hasText: "File name match" });
+	try {
+		await openModal();
+		// WHEN a filter pill the note passes and its exact name are typed
+		await page.keyboard.type("opened-after:7d tmp");
+		// THEN it is listed, labeled, while the search is pending
+		await expect(page.locator(SEEKER_DOM.modal).locator(".seeker-pill")).toHaveCount(1);
+		await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(1);
+		await expect(pendingBadge).toBeVisible();
+		await expect(page.locator(".seeker-empty")).toContainText("Searching the rest");
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-filter-pending.png") });
+		// AND it is still first when the full results land
+		await releaseSearch();
+		await expect(page.locator(".seeker-empty")).toHaveCount(0, { timeout: RESULTS_TIMEOUT_MS });
+		expect((await waitForResults())[0]).toBe("tmp");
+		await expect(pendingBadge).toBeVisible();
+		await closeModal();
+
+		// WHEN the filter excludes the note THEN no such row shows, neither while the search runs nor after
+		const releaseExcluding = await blockSearch();
+		try {
+			await openModal();
+			await page.keyboard.type(".canvas tmp");
+			await expect(page.locator(".seeker-skeleton").first()).toBeVisible();
+			await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(0);
+		} finally {
+			await releaseExcluding();
+		}
+		await expect(page.locator(".seeker-empty")).toContainText("No notes match", { timeout: RESULTS_TIMEOUT_MS });
+		await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(0);
+		await closeModal();
+	} finally {
+		await releaseSearch();
 	}
 });
 
