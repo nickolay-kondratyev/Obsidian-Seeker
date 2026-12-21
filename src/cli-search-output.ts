@@ -8,10 +8,12 @@
 // simple search (ScoredChunk.mention) are also unscored: text shows the dash plus
 // "Mentions …"; JSON adds `mention: "<id>"`. Their JSON `score` is NOT a
 // relevance read (0 when nothing scored them): consumers MUST NOT sort or filter
-// rows that carry `directMatch` or `mention` by `score`.
+// rows that carry `directMatch`, `mention` or `fileNameMatch` by `score`.
+// `fileNameMatch: true` marks a file whose name is exactly the query, pinned first.
 
 import type { ScoredChunk } from './types';
 import { directMatchLabel, mentionLabel } from './direct-match';
+import { FILE_NAME_MATCH_LABEL } from './file-name-match';
 
 const SCORE_DECIMALS = 3;
 // Width of a formatted score ("0.000"), so a direct-match dash keeps the columns.
@@ -33,6 +35,7 @@ export function cliSearchJson(results: readonly ScoredChunk[], query: string): s
             excerpt: r.snippet ?? '',
         };
         if (r.directMatch) base.directMatch = { property: r.directMatch.field, value: r.directMatch.value };
+        if (r.fileNameMatch) base.fileNameMatch = true;
         if (r.mention) base.mention = r.mention;
         return base;
     });
@@ -49,11 +52,12 @@ export function cliSearchText(results: readonly ScoredChunk[], query: string): s
         '',
     ];
     results.forEach((r, i) => {
-        const scoreCol = r.directMatch || r.mention
+        const scoreCol = r.directMatch || r.mention || r.fileNameMatch
             ? '-'.padStart(Math.ceil(SCORE_COL_WIDTH / 2)).padEnd(SCORE_COL_WIDTH)
             : r.score.toFixed(SCORE_DECIMALS);
         lines.push(`${String(i + 1).padStart(RANK_COL_WIDTH, ' ')}${COL_GAP}${scoreCol}${COL_GAP}${r.note_path}`);
         if (r.directMatch) lines.push(`${INDENT}${directMatchLabel(r.directMatch)}`);
+        else if (r.fileNameMatch) lines.push(`${INDENT}${FILE_NAME_MATCH_LABEL}`);
         else if (r.mention) lines.push(`${INDENT}${mentionLabel(r.mention)}`);
         const excerpt = (r.snippet ?? '').replace(/\s+/g, ' ').trim();
         if (excerpt) lines.push(`${INDENT}${excerpt.length > EXCERPT_MAX_CHARS ? excerpt.slice(0, EXCERPT_MAX_CHARS - 1) + '…' : excerpt}`);

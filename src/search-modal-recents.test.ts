@@ -140,7 +140,7 @@ function makeModal(recents: string[]): Harness {
         push: (q: string) => { items.unshift(q); },
     } as unknown as RecentSearches;
     const app = { vault: {}, metadataCache: {} } as unknown as App;
-    const orchestrator = { isSimpleSearchQuery: () => false } as unknown as SearchOrchestrator;
+    const orchestrator = { isSimpleSearchQuery: () => false, fileNameMatches: () => [] } as unknown as SearchOrchestrator;
     const logger = { append: vi.fn(async () => {}), appendError: vi.fn(async () => {}) } as unknown as SeekerLogger;
     const modal = new SeekerSearchModal(
         app,

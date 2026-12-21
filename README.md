@@ -116,6 +116,10 @@ Type a folder word ending in `/` to show only notes under that folder: `parsing/
 
 Under **Settings → Seeker → Folder aliases** you can map a short folder word to another folder. With `cth/` → `comm-to-human/`, typing `cth/` matches notes under both `cth/` and `comm-to-human/`. Aliases can point at other aliases. Typing the target folder (`comm-to-human/`) matches only that folder. Folder names with spaces cannot be typed as one word: add an alias for them (e.g. `dn/` → `Daily notes/`) or use `path:"Daily notes/*"`.
 
+## Exact file names
+
+Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It applies to searches without filters, and lists at most five files that share the name.
+
 ## Direct matches and simple search
 
 Under **Settings → Seeker → Direct matches** you can give Seeker a pattern for an id used in your notes. The default rule matches ticket ids such as `tid_724_e` against the note's `id` property: searching `tid_724_e` shows the note with `id: tid_724_e` first, marked **Direct match**, above the normal hybrid results.

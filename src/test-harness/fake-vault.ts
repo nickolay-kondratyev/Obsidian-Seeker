@@ -115,6 +115,8 @@ export class FakeVault {
     private tf(path: string, mtime: number, size: number): TFile {
         const t = new TFile();
         t.path = path;
+        t.name = path.split('/').pop() ?? '';
+        t.basename = t.name.replace(/\.[^.]*$/, '');
         t.stat = { mtime, ctime: mtime, size };
         t.extension = path.split('.').pop() ?? '';   // the .base / .canvas / image gate in indexable-file.ts
         return t;

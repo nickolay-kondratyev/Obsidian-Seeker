@@ -1086,10 +1086,56 @@ test("e7. direct match: typing a note's frontmatter id lists that note first, la
 		await expect(page.locator(".seeker-settings .seeker-status-metric").first()).toBeVisible();
 		const ruleRow = page.locator(".seeker-direct-rule").first();
 		await expect(ruleRow.locator("input").first()).toHaveValue("^tid_.*_e$");
-		await ruleRow.scrollIntoViewIfNeeded();
+		// A late re-render of the tab was seen to detach the row mid-scroll: retry on the fresh row.
+		await expect(() => ruleRow.scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass();
 		await page.screenshot({ path: testInfo.outputPath("settings-direct-matches.png") });
 	} finally {
 		await page.evaluate(() => (window as unknown as { app: any }).app.setting.close());
+	}
+});
+
+const FILE_NAME_NOTE_PATH = "tmp.md";
+
+test("e8. file-name match: typing a note's exact name lists it while the search still runs, and it stays first", async ({}, testInfo) => {
+	// GIVEN a note named "tmp", and a search that cannot finish until released
+	await createAndIndexNote(FILE_NAME_NOTE_PATH, "Scratch space for garden ideas and shopping lists, cleared every week.\n");
+	await page.evaluate((pluginId) => {
+		const w = window as unknown as { app: any; releaseSearch: () => void };
+		const orchestrator = w.app.plugins.plugins[pluginId].orchestrator;
+		const gate = new Promise<void>((resolve) => { w.releaseSearch = resolve; });
+		orchestrator.search = async function (...args: unknown[]) {
+			await gate;
+			return Object.getPrototypeOf(this).search.apply(this, args);
+		};
+	}, PLUGIN_ID);
+	try {
+		await openModal();
+		// WHEN its name is typed
+		await page.keyboard.type("tmp");
+		// THEN it is listed, labeled, while the search is pending
+		const firstRow = page.locator(SEEKER_DOM.resultRow).first();
+		await expect(firstRow.locator(SEEKER_DOM.resultTitle)).toHaveText("tmp");
+		await expect(firstRow.locator(SEEKER_DOM.resultDirectBadge)).toHaveText("File name match");
+		await expect(page.locator(".seeker-empty")).toContainText("Searching the rest");
+		// AND the recent searches of the resting state are gone
+		await expect(page.locator(".seeker-recents")).toHaveCount(0);
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-pending.png") });
+		// AND it is still first when the full results land
+		await page.evaluate(() => (window as unknown as { releaseSearch: () => void }).releaseSearch());
+		await expect.poll(async () => (await resultTitles()).length, { timeout: RESULTS_TIMEOUT_MS }).toBeGreaterThan(1);
+		expect((await resultTitles())[0]).toBe("tmp");
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-done.png") });
+		// AND Enter opens it
+		await page.keyboard.press("Enter");
+		await expect
+			.poll(() => page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path))
+			.toBe(FILE_NAME_NOTE_PATH);
+	} finally {
+		await page.evaluate((pluginId) => {
+			const w = window as unknown as { app: any; releaseSearch: () => void };
+			w.releaseSearch();
+			delete w.app.plugins.plugins[pluginId].orchestrator.search;
+		}, PLUGIN_ID);
 	}
 });
 

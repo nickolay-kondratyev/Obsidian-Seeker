@@ -34,7 +34,8 @@ import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
 import { formatLocalIsoWithOffset } from './local-iso-time';
 import { formatTimeAgo } from './relative-time';
-import { directMatchLabel, directMatchTooltip, mentionLabel, mentionTooltip, type DirectMatchKey } from './direct-match';
+import { directMatchLabel, directMatchTooltip, mentionLabel, mentionTooltip } from './direct-match';
+import { FILE_NAME_MATCH_LABEL, FILE_NAME_MATCH_TOOLTIP } from './file-name-match';
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -91,6 +92,12 @@ export const SIMPLE_SEARCH_INDICATOR_DETAIL = 'Exact matches first, then mention
 // click would — link targets mirror open behavior.
 export function titleNavCoverage(r: ScoredChunk, navTitleBoost: number): number {
     return navTitleBoost > 0 ? r.ranking_signals.title_boost / navTitleBoost : 0;
+}
+
+// Does opening (or linking) this result target the note itself, not the matched
+// chunk? A file-name match always does, even with the title bonus Off.
+export function isTitleNav(r: ScoredChunk, navTitleBoost: number): boolean {
+    return r.fileNameMatch === true || titleNavCoverage(r, navTitleBoost) >= TITLE_NAV_COVERAGE_MIN;
 }
 
 // (sanitizeSnippet lives in ./snippet, and maskNonBodyText / escapeRegExp / the
@@ -289,6 +296,12 @@ export class SeekerSearchModal extends Modal {
     // The currently displayed, ordered results — the array the keyboard model
     // indexes into via `selectedIndex`.
     private currentResults: ScoredChunk[] = [];
+    // True while only the file-name matches of a still-unanswered query are listed
+    // (renderResults' pendingStatus). They are exact matches for THAT query only, so
+    // scheduleSearch drops them as soon as the query no longer names a file.
+    private partialResultsShown = false;
+    // The query whose COMPLETE results are listed; null for a partial or empty list.
+    private completeResultsQuery: string | null = null;
     // The highlighted row the keyboard model acts on. Driven by ↑/↓ (from the
     // field) and by mouse hover; clamped to the result count on every render.
     private selectedIndex = 0;
@@ -773,9 +786,44 @@ export class SeekerSearchModal extends Modal {
             this.renderEmpty();
             return;
         }
+        // No debounce for these: the user can open the file before the search starts.
+        if (this.showEarlyFileNameMatches(query)) {
+            // An older search still in flight must not paint over them.
+            this.currentSearch++;
+        } else if (this.partialResultsShown) {
+            // Typing on past a file name ("project" → "project plan"): Enter must not
+            // open the file the shorter text named, nor may its search still land.
+            this.currentSearch++;
+            this.renderSkeleton();
+        }
         const run = () => { void this.runSearch(query.trim()); };
         if (immediate) run();
         else this.timer = window.setTimeout(run, DEBOUNCE_MS);
+    }
+
+    // The file-name matches ahead of the search. Not over the complete results of the
+    // same query (a trailing space re-emits it): that would shrink the list to these
+    // rows and lose the row the user selected.
+    private showEarlyFileNameMatches(query: string): boolean {
+        if (this.completeResultsQuery === query.trim()) return false;
+        return this.showFileNameMatches(query, 'Searching the rest of your vault…');
+    }
+
+    // Paint the files named exactly like the query, with `status` on a line below
+    // them. False (nothing painted) when there are none.
+    private showFileNameMatches(query: string, status: string): boolean {
+        const matches = this.orchestrator.fileNameMatches(query);
+        if (matches.length === 0) return false;
+        // The previous query's entry must not label a click on these rows.
+        this.latestSearchEntry = null;
+        this.renderResults(matches, status);
+        return true;
+    }
+
+    // A search state message. It never removes the file-name matches: they stay
+    // openable while the model loads, and when it or the search fails.
+    private showSearchStatus(query: string, status: string): void {
+        if (!this.showFileNameMatches(query, status)) this.renderStatus(status);
     }
 
     // Reflect the query kind in the view: the "Simple search" chip and the result
@@ -814,15 +862,15 @@ export class SeekerSearchModal extends Modal {
         // check below.
         if (!modelFree && !this.modelReady) {
             if (this.modelLoadError) {
-                this.renderStatus(`Model load failed: ${this.modelLoadError.message}`);
+                this.showSearchStatus(query, `Model load failed: ${this.modelLoadError.message}`);
                 return;
             }
-            this.renderStatus('Loading model… your query will run as soon as it’s ready.');
+            this.showSearchStatus(query, 'Loading model… your query will run as soon as it’s ready.');
             try {
                 await this.loadModel();
             } catch (e) {
                 if (id !== this.currentSearch || this.closed) return;
-                this.renderStatus(`Model load failed: ${e instanceof Error ? e.message : String(e)}`);
+                this.showSearchStatus(query, `Model load failed: ${e instanceof Error ? e.message : String(e)}`);
                 return;
             }
             // Bail if a newer query superseded us during load OR the modal was
@@ -832,7 +880,7 @@ export class SeekerSearchModal extends Modal {
 
         this.beginInFlight();
         try {
-            this.setSearching();
+            if (!this.showEarlyFileNameMatches(query)) this.setSearching();
             const { results, entry } = await this.orchestrator.search(query, MAX_RESULTS);
             // Stale (a newer query landed) or the modal closed mid-search — in
             // the closed case `renderResults` would otherwise paint into
@@ -844,9 +892,10 @@ export class SeekerSearchModal extends Modal {
             this.latestResultsShown = results;
             this.latestSearchCompletedAt = performance.now();
             this.renderResults(results);
+            this.completeResultsQuery = query.trim();
         } catch (e) {
             if (id !== this.currentSearch || this.closed) return;
-            this.renderStatus(`Error: ${e instanceof Error ? e.message : String(e)}`);
+            this.showSearchStatus(query, `Error: ${e instanceof Error ? e.message : String(e)}`);
         } finally {
             this.endInFlight();
         }
@@ -977,7 +1026,11 @@ export class SeekerSearchModal extends Modal {
         this.clearRows();
         this.currentResults = [];
         this.resultsEl.removeClass('is-loading');
-        const box = this.resultsEl.createDiv({ cls: 'seeker-empty seeker-noindex' });
+        this.appendNoIndexNotice(this.resultsEl);
+    }
+
+    private appendNoIndexNotice(container: HTMLElement): void {
+        const box = container.createDiv({ cls: 'seeker-empty seeker-noindex' });
         box.createDiv({ cls: 'seeker-noindex-title', text: 'Your vault isn’t indexed yet' });
         box.createDiv({ cls: 'seeker-empty-sub', text: 'Seeker needs to build a search index before it can find anything.' });
         box.createEl('button', { cls: 'seeker-noindex-btn mod-cta', text: 'Open Seeker settings to index' })
@@ -1054,6 +1107,8 @@ export class SeekerSearchModal extends Modal {
     // clears the rows through here, so this is also where the result map clears.
     private clearRows(): void {
         this.resultMap?.clear();
+        this.partialResultsShown = false;
+        this.completeResultsQuery = null;
         this.rows = [];
         // The recents DOM is emptied below; drop the keyboard model's mirror too.
         this.recentRows = [];
@@ -1089,7 +1144,9 @@ export class SeekerSearchModal extends Modal {
     // Reconcile the row pool against the new result set in place. Each slot is
     // reused: only changed text repaints, and only changed snippet markdown
     // re-renders. The orchestrator already deduped to one-per-note upstream.
-    private renderResults(results: ScoredChunk[]): void {
+    // `pendingStatus` marks a partial set (file-name matches while the search runs):
+    // it shows below the rows, and the map waits for the full set.
+    private renderResults(results: ScoredChunk[], pendingStatus?: string): void {
         const container = this.resultsEl;
         if (!container) return;
         container.removeClass('is-loading');
@@ -1099,6 +1156,8 @@ export class SeekerSearchModal extends Modal {
         // too; this covers the non-empty reuse path.)
         container.querySelectorAll(':scope > .seeker-skeleton').forEach(el => el.remove());
         this.currentResults = results;
+        this.partialResultsShown = pendingStatus !== undefined;
+        this.completeResultsQuery = null; // runSearch sets it once the full set is listed
 
         if (results.length === 0) {
             this.clearRows();
@@ -1112,13 +1171,19 @@ export class SeekerSearchModal extends Modal {
             empty.createDiv({ cls: 'seeker-empty-sub', text: 'Try removing a filter.' });
             return;
         }
-        // A result-bearing search is definitive proof the index is populated — clear any
+        // An indexed result is definitive proof the index is populated — clear any
         // stale cold-start flag so the onboarding screen can't reappear this session.
-        this.indexEmpty = false;
+        // (A bare file-name match has no chunk_id: it proves nothing about the index.)
+        if (results.some(r => r.chunk_id !== '')) this.indexEmpty = false;
 
         // Drop a status/empty placeholder (coming from a cold search) without
         // disturbing real rows we may be about to reuse.
         container.querySelectorAll(':scope > .seeker-empty').forEach(el => el.remove());
+        // File-name matches paint straight over the resting state, with no skeleton
+        // step to clear the recent searches first.
+        container.querySelectorAll(':scope > .seeker-recents').forEach(el => el.remove());
+        this.recentRows = [];
+        this.selectedRecent = null;
 
         // Only the first page is painted now; the rest reveal on scroll. Rows are
         // reused in place by index, so re-running a query that still has ≥PAGE_SIZE
@@ -1137,6 +1202,17 @@ export class SeekerSearchModal extends Modal {
         this.selectedIndex = Math.min(Math.max(0, this.selectedIndex), this.shownCount - 1);
         this.applySelection();
         this.updateSentinel();
+        if (pendingStatus !== undefined) {
+            container.createDiv({ cls: 'seeker-empty', text: pendingStatus });
+            this.resultMap?.clear();
+            return;
+        }
+        // Only file-name matches came back from an empty index: say why the rest of
+        // the vault is missing. Re-probe, as in the no-results branch above.
+        if (this.indexEmpty) {
+            this.appendNoIndexNotice(container);
+            void this.checkIndexState();
+        }
         // After the list: the map draws asynchronously, after this frame paints.
         // It covers every fetched result, not just the revealed rows.
         this.resultMap?.show(results, results.map(r => noteTitle(r.note_path)));
@@ -1311,7 +1387,7 @@ export class SeekerSearchModal extends Modal {
         }
 
         this.applyRowDates(row, r.note_path, nowMs);
-        this.applyRowBadge(row, r.directMatch, r.mention);
+        this.applyRowBadge(row, r);
 
         // Score line, gated on the Display scores setting. Shows the calibrated
         // "Matching %" (the headline relevance read) plus the two ranking bonuses
@@ -1327,9 +1403,9 @@ export class SeekerSearchModal extends Modal {
         // calibrate (the settings toggle is disabled there too). strength == null
         // means the corpus isn't calibrated yet → hide the line, no rank fallback.
         const scoresMeaningful = this.app.vault.getMarkdownFiles().length >= MATCH_STRENGTH_MIN_NOTES;
-        // A direct-match or mention row is ranked by its rule/text match, not a
+        // A direct-match, file-name or mention row is ranked by its match, not a
         // score (a pinned/mention-only row has none): its badge replaces the line.
-        if (!r.directMatch && !r.mention && this.settings.showScores && scoresMeaningful && hasTextQuery && strength != null) {
+        if (!r.directMatch && !r.mention && !r.fileNameMatch && this.settings.showScores && scoresMeaningful && hasTextQuery && strength != null) {
             // Title shown as a normalized [0,1] match strength (1 = full known-item
             // title match), mirroring how recency renders its raw signal rather than
             // the weighted contribution that enters `final`.
@@ -1381,20 +1457,21 @@ export class SeekerSearchModal extends Modal {
             .catch(() => wrapper.setText(snippet));
     }
 
-    // Mark a row a direct-match rule pinned (accent bar + "Direct match · …"
-    // badge) or a simple-search mention (quieter bar + "Mentions …" badge);
-    // cleared on a regular row, since rows are reused across searches. A pinned
-    // row wins if both apply (simple search never marks pinned notes as mentions).
-    private applyRowBadge(row: SeekerResultRow, key: DirectMatchKey | undefined, mention: string | undefined): void {
-        const isMention = key === undefined && mention !== undefined;
-        const shown = key !== undefined || isMention;
-        const label = key ? directMatchLabel(key) : isMention ? mentionLabel(mention!) : '';
-        row.el.toggleClass('is-direct-match', key !== undefined);
-        row.el.toggleClass('is-mention', isMention);
-        row.directEl.toggle(shown);
+    // Mark a pinned row (accent bar + "Direct match · …" or "File name match"
+    // badge) or a simple-search mention (quieter bar + "Mentions …" badge); cleared
+    // on a regular row, since rows are reused across searches.
+    private applyRowBadge(row: SeekerResultRow, r: ScoredChunk): void {
+        const badge = r.directMatch ? { label: directMatchLabel(r.directMatch), tooltip: directMatchTooltip(r.directMatch) }
+            : r.fileNameMatch ? { label: FILE_NAME_MATCH_LABEL, tooltip: FILE_NAME_MATCH_TOOLTIP }
+            : r.mention !== undefined ? { label: mentionLabel(r.mention), tooltip: mentionTooltip(r.mention) }
+            : null;
+        const pinned = r.directMatch !== undefined || r.fileNameMatch === true;
+        row.el.toggleClass('is-direct-match', pinned);
+        row.el.toggleClass('is-mention', !pinned && badge !== null);
+        row.directEl.toggle(badge !== null);
+        const label = badge?.label ?? '';
         if (row.directEl.textContent !== label) row.directEl.setText(label);
-        if (key) row.directEl.setAttr('title', directMatchTooltip(key));
-        else if (isMention) row.directEl.setAttr('title', mentionTooltip(mention!));
+        if (badge) row.directEl.setAttr('title', badge.tooltip);
         else row.directEl.removeAttribute('title');
     }
 
@@ -1590,7 +1667,7 @@ export class SeekerSearchModal extends Modal {
         // (openResult): a title-nav result opens at the top of the doc → bare
         // [[Note]]; anything else jumps to the matched section → [[Note#Section]].
         // A canvas result never carries a subpath (resolveInsertLinkSubpath).
-        const titleNav = this.titleCoverage(r) >= TITLE_NAV_COVERAGE_MIN;
+        const titleNav = isTitleNav(r, this.settings.navTitleBoost);
         const link = buildNoteLink(this.app, file, {
             subpath: resolveInsertLinkSubpath(file, r.heading_path, titleNav),
         });
@@ -1619,7 +1696,7 @@ export class SeekerSearchModal extends Modal {
     private async openResult(r: ScoredChunk, rank: number, newTab: boolean): Promise<void> {
         // Known-item lookup? See TITLE_NAV_COVERAGE_MIN. Decided up front so the
         // click log records which open behavior the user actually got.
-        const titleNav = this.titleCoverage(r) >= TITLE_NAV_COVERAGE_MIN;
+        const titleNav = isTitleNav(r, this.settings.navTitleBoost);
 
         // Emit click event BEFORE opening the file — the file-open switches
         // workspace state and might cancel pending work. We don't await the
@@ -1639,7 +1716,8 @@ export class SeekerSearchModal extends Modal {
         // modal semantics: a background alt-open leaf keeps the modal open +
         // focused; a plain open takes the active tab and dismisses.
         if (file.extension === 'base') {
-            const viewName = r.heading_path?.[r.heading_path.length - 1];
+            // A file-name match targets the file, not the view its chunk came from.
+            const viewName = r.fileNameMatch ? undefined : r.heading_path?.[r.heading_path.length - 1];
             const state: Record<string, unknown> = viewName ? { file: file.path, viewName } : { file: file.path };
             if (newTab) {
                 const leaf = this.app.workspace.getLeaf(this.altOpenTarget());
@@ -1663,7 +1741,9 @@ export class SeekerSearchModal extends Modal {
             const leaf = newTab
                 ? this.app.workspace.getLeaf(this.altOpenTarget())
                 : this.app.workspace.getLeaf(false);
-            await this.canvasOpener.open(leaf, file, r.canvas_node_id, !newTab);
+            // A file-name match targets the whole canvas, not the matched card.
+            const nodeId = r.fileNameMatch ? undefined : r.canvas_node_id;
+            await this.canvasOpener.open(leaf, file, nodeId, !newTab);
             if (newTab) this.field?.focus();
             else this.close();
             return;

@@ -40,7 +40,7 @@ import { Forensics } from './forensics';
 import { RecentSearches } from './recents';
 import { SearchOrchestrator, driftRecoveryDecision, type RecencyOverride } from './search';
 import type { IndexProgressListener } from './index-progress';
-import { SeekerSearchModal, TITLE_NAV_COVERAGE_MIN, titleNavCoverage, type IndexBanner } from './search-modal';
+import { SeekerSearchModal, isTitleNav, type IndexBanner } from './search-modal';
 import { folderScopeQuery, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
 import { customSearchCommandBindings } from './custom-search-commands';
 import { CustomSearchCommandsModal } from './custom-search-commands-modal';
@@ -807,7 +807,7 @@ export default class SeekerPlugin extends Plugin {
                         // Same gate a click on this row would take (search-modal
                         // openResult): title-nav hit → [[Note]], section hit →
                         // [[Note#Section]].
-                        const titleNav = titleNavCoverage(hit, this.settings.navTitleBoost) >= TITLE_NAV_COVERAGE_MIN;
+                        const titleNav = isTitleNav(hit, this.settings.navTitleBoost);
                         const link = buildNoteLink(this.app, file, {
                             subpath: resolveInsertLinkSubpath(file, hit.heading_path, titleNav),
                             alias,

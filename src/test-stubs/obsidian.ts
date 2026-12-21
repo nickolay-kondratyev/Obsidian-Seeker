@@ -21,6 +21,8 @@ export const Platform = {
 // or use with `instanceof`. Kept intentionally thin — extend as needed.
 export class TFile {
     path = '';
+    name = '';      // with extension
+    basename = '';  // without extension
     stat = { mtime: 0, ctime: 0, size: 0 };
     // Real Obsidian TFiles carry the lowercased extension; the index path reads
     // it (indexable-file.ts gates `.base` / `.canvas` on `f.extension`; FakeVault

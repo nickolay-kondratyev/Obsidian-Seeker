@@ -1025,6 +1025,10 @@ export interface ScoredChunk extends Chunk {
     // properties mention the queried id: that id's value. Absent = pinned row (see
     // directMatch), non-mention row, or any hybrid-search result.
     mention?: string;
+    // Present ONLY on a file whose name equals the query text (file-name-match.ts),
+    // pinned first. A match absent from the ranked results is a bare row: no
+    // chunk_id, no content, zero scores.
+    fileNameMatch?: true;
 }
 
 // ---- heap + memory ----

@@ -51,6 +51,7 @@ import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
 import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey } from './direct-match';
+import { selectFileNameMatches } from './file-name-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
 
@@ -4077,15 +4078,32 @@ export class SearchOrchestrator {
     // The one public query entry (search modal, seeker:search CLI, open-top-result).
     // Simple-search queries (see isSimpleSearchQuery) run the model-free
     // simpleSearch path. Otherwise direct-match pins (direct-match.ts) lead, then
-    // the hybrid results minus the pinned notes, capped at topK. No rule hit →
-    // exactly hybridSearch's result. The log entry describes the search that ran.
+    // the hybrid results minus the pinned notes, capped at topK. A query
+    // with no rule hit gets its exact file-name matches first instead. No pin → exactly hybridSearch's result. The log entry describes the search that ran.
     async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const simple = this.simpleSearchPlan(query);
         if (simple) return this.simpleSearch(query, simple, topK);
         const hybrid = await this.hybridSearch(query, topK, recencyOverride);
         const pinned = await this.directMatchResults(query, hybrid.results);
-        if (pinned.length === 0) return hybrid;
-        return { results: mergePinnedResults(pinned, hybrid.results, topK), entry: hybrid.entry };
+        const ranked = mergePinnedResults(pinned, hybrid.results, topK);
+        // File-name matches lead: the modal already painted them first, and a row
+        // that moves under the user's Enter opens the wrong note.
+        const rankedByPath = new Map(ranked.map(r => [r.note_path, r]));
+        const named = this.fileNameMatches(query)
+            .map((r): ScoredChunk => ({ ...(rankedByPath.get(r.note_path) ?? r), fileNameMatch: true }));
+        return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry };
+    }
+
+    // Files whose name is exactly the query text (file-name-match.ts), as bare rows.
+    // Synchronous, live vault list only: no model, no index, so the modal calls it on
+    // every keystroke. Empty for a query with inline filters (they need the index to
+    // judge) and for a query with a direct-match word (that rule decides the top row).
+    fileNameMatches(query: string): ScoredChunk[] {
+        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
+        if (cleanedQuery === '' || filters) return [];
+        if (directMatchKeys(cleanedQuery, compileDirectMatchRules(this.settings.directMatchRules)).length > 0) return [];
+        return selectFileNameMatches(this.indexableFiles(), cleanedQuery, path => this.shouldIndex(path))
+            .map(fileNameResult);
     }
 
     // Classification shared by isSimpleSearchQuery / isModelFreeQuery / search():
@@ -5712,6 +5730,22 @@ function unscoredResult(chunk: ChunkMeta): ScoredChunk {
         content: '',
         score: 0,
         ranking_signals: { dense: 0, bm25: 0, hybrid: 0, recency: 0, title_boost: 0, denseRaw: 0 },
+    };
+}
+
+// A file-name match's row, built from the vault alone (the file may not be indexed).
+function fileNameResult(file: TFile): ScoredChunk {
+    return {
+        ...unscoredResult({
+            chunk_id: '',
+            title: file.basename,
+            note_path: file.path,
+            heading_path: [],
+            metadata: { tags: [], aliases: [], created: null, modified: null, properties: {} },
+            start_line: 0,
+            end_line: 0,
+        }),
+        fileNameMatch: true,
     };
 }
 
