@@ -1,6 +1,7 @@
 // Seeker plugin entry. Palette commands (see the "Commands" block in onload for
 // why reindex/diagnostics are deliberately NOT commands):
-//   1. seeker:search                   — open the search modal
+//   1. seeker:search                   — open the search modal (also the
+//                                        left-ribbon binoculars button)
 //   2. seeker:search-in-current-folder — same modal, prefilled with a path:
 //                                        filter for the active file's folder
 //   3. seeker:search-opened-today      — same modal, prefilled with `opened-after:0d`
@@ -66,6 +67,10 @@ import { effectiveOcrLangs } from './ocr-langs';
 import type { OcrEngine } from './ocr-cache';
 import { OpenHistoryStore } from './open-history';
 import type { LongTaskEntry, MemoryPressureEntry, StorageSnapshotEntry, EvictionSuspectedEntry, AppLocalFetchEntry } from './types';
+
+// In the Lucide set Obsidian bundles at our minAppVersion (1.12.7); e2e a2 checks it draws.
+const SEARCH_RIBBON_ICON = 'binoculars';
+const SEARCH_RIBBON_TOOLTIP = 'Search with Seeker';
 
 // Long-task threshold. PerformanceObserver fires for any task ≥50 ms by spec,
 // but at that floor we'd flood the log. 250 ms is the rough threshold above
@@ -580,6 +585,10 @@ export default class SeekerPlugin extends Plugin {
             name: 'Search',
             callback: () => this.openSearchModal(),
         });
+
+        // One-click search from the left ribbon. Binoculars, not the usual
+        // magnifier, so it stands apart from core search and other search plugins.
+        this.addRibbonIcon(SEARCH_RIBBON_ICON, SEARCH_RIBBON_TOOLTIP, () => this.openSearchModal());
 
         // Scope the search to the active file's folder and below by prefilling
         // the same `path:"<folder>/*"` filter a user could type (the modal

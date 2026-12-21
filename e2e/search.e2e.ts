@@ -23,6 +23,9 @@ test.describe.configure({ mode: "serial" });
  */
 const SEEKER_DOM = {
 	modal: ".seeker-modal",
+	/** `src/main.ts` SEARCH_RIBBON_TOOLTIP / SEARCH_RIBBON_ICON: the left-ribbon search button and its drawn icon. */
+	ribbonButton: '.side-dock-ribbon-action[aria-label="Search with Seeker"]',
+	ribbonIcon: "svg.lucide-binoculars",
 	edit: ".seeker-edit",
 	noIndex: ".seeker-noindex",
 	noIndexTitle: "Your vault isn’t indexed yet", // curly apostrophe (U+2019), as rendered
@@ -192,6 +195,15 @@ test("a. search command opens the modal with the query field focused", async () 
 	await expect
 		.poll(() => page.evaluate(() => document.activeElement?.classList.contains("seeker-edit") ?? false))
 		.toBe(true);
+});
+
+test("a2. the left-ribbon button opens the search modal", async () => {
+	await closeModal();
+	const button = page.locator(SEEKER_DOM.ribbonButton);
+	// The pinned Obsidian is our minAppVersion: an icon missing from its set would draw no svg.
+	await expect(button.locator(SEEKER_DOM.ribbonIcon)).toBeVisible();
+	await button.click();
+	await expect(page.locator(SEEKER_DOM.modal)).toBeVisible();
 });
 
 test("b. unindexed vault shows the onboarding panel without typing", async () => {

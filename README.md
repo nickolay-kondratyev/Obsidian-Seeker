@@ -25,7 +25,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 
 1. Install the Seeker plugin in your vault and enable it.
 2. In Seeker's settings, click **Build index**. Seeker scans your vault (typically 1–3 minutes; longer for very large vaults).
-3. Run the **Search** command and start typing.
+3. Click the binoculars icon in the left ribbon (or run the **Search** command) and start typing.
 
 The first index downloads the embedding model once per device (see [Network use](#network-use)).
 
@@ -33,7 +33,7 @@ The first index downloads the embedding model once per device (see [Network use]
 
 | Command | What it does |
 |---|---|
-| **Search** | Search the whole vault. |
+| **Search** | Search the whole vault. The binoculars icon in the left ribbon does the same. |
 | **Search in current folder** | Search only the active note's folder and its subfolders. Opens search with the folder pre-activated as a `path:"Folder/*"` filter pill you can remove; type words straight after it. |
 | **Search: opened today** | List the notes you opened today (on any of your devices), most recent first. Opens search with `opened-after:0d` pre-activated as a filter pill; type words straight away to search within them. |
 | **Search: opened in last 7 days** | Same, for today and the 7 days before it (`opened-after:7d`). |
