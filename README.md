@@ -95,15 +95,29 @@ Run **Open similar notes** to open a side panel that follows the note you are re
 - **Map only** — drag the line between the map and the list to resize them; drag it to the bottom (or untick **Show note list** under the tuning icon) to hide the list. Double-click the line to reset.
 - It only does work while the panel is visible.
 
+## Fast searches (no model)
+
+Seeker uses its embedding model only when your words need it. These searches skip it, so they also work before the model has loaded, or offline:
+
+| You type | Example | What you get |
+|---|---|---|
+| Only tags, with or without other filters | `#project`, `#project #idea`, `#project .md` | Notes with any of the tags, most recently modified first |
+| Only other filters | `path:"Work/*"`, `opened-after:7d` | The matching notes, most recent first |
+| Only an id, with **Simple search** turned on | `tid_724_e` | Exact matches, then mentions (see [Direct matches and simple search](#direct-matches-and-simple-search)) |
+
+Anything else uses the model. With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.
+
+Tag searches appear as you type, even while Seeker is indexing; notes still being indexed join the list when that is done. A search that excludes a word (`-draft`) takes a moment longer, because Seeker has to read the note text.
+
 ## Filters
 
-Type these in the search box alongside your words. Autosuggestions help you complete them. A search made only of filters and tags (no words) lists matching notes directly and does not load the embedding model.
+Type these in the search box alongside your words. Autosuggestions help you complete them. A search made only of filters and tags lists the matching notes [without the embedding model](#fast-searches-no-model).
 
 Or click (tap on mobile) the search icon at the left of the search box: it opens a menu of these filters. Pick one, then pick a value (a tag, a folder, a date…) and the filter is added next to what you already typed. Each row also shows the syntax, so you can type it directly next time.
 
 | Filter | Example | Meaning |
 |---|---|---|
-| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching and the embedding model: they list the matching notes right away, most recently modified first, even while Seeker is indexing (notes still being indexed join the list when that is done). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
+| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words list the notes right away, most recently modified first (see [Fast searches](#fast-searches-no-model)). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Folder word | `parsing/`, `projects/parsing/` | Only notes under that folder. See [Folder shortcuts and aliases](#folder-shortcuts-and-aliases). |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
