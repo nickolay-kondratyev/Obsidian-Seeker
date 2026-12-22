@@ -4103,7 +4103,7 @@ export class SearchOrchestrator {
         return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry };
     }
 
-    // Files whose name is exactly the query text (file-name-match.ts), as bare rows:
+    // Files whose name or path is exactly the query text (file-name-match.ts), as bare rows:
     // what can be listed NOW. Synchronous, no model and no I/O, so the modal calls it
     // on every keystroke. [] = no such file. null = files have that name, but the
     // query's filters cannot be judged now (frame not resident, index changing, or
@@ -4131,14 +4131,14 @@ export class SearchOrchestrator {
         return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx)));
     }
 
-    // Every searchable file with the query's exact name, before filters and the cap.
+    // Every searchable file with the query's exact name or path, before filters and the cap.
     // None for a query with a direct-match word: that rule decides the top row.
     private fileNameCandidates(query: string): { files: TFile[]; filters: QueryFilters | null; filterCtx: FilterContext } {
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
         const ruleDecides = directMatchKeys(cleanedQuery, compileDirectMatchRules(this.settings.directMatchRules)).length > 0;
         const files = cleanedQuery === '' || ruleDecides ? []
-            : filesNamed(this.indexableFiles(), cleanedQuery).filter(f => this.shouldIndex(f.path));
+            : filesNamed(this.indexableFiles(), cleanedQuery, this.app.vault.getName()).filter(f => this.shouldIndex(f.path));
         return { files, filters, filterCtx };
     }
 
