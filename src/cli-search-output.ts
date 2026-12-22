@@ -9,7 +9,7 @@
 // "Mentions …"; JSON adds `mention: "<id>"`. Their JSON `score` is NOT a
 // relevance read (0 when nothing scored them): consumers MUST NOT sort or filter
 // rows that carry `directMatch`, `mention` or `fileNameMatch` by `score`.
-// `fileNameMatch: true` marks a file whose name is exactly the query, pinned first.
+// `fileNameMatch: true` marks a file whose name or path is exactly the query, pinned first.
 
 import type { ScoredChunk } from './types';
 import { directMatchLabel, mentionLabel } from './direct-match';

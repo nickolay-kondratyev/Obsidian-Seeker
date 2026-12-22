@@ -66,6 +66,11 @@ describe('GIVEN a note named "tmp" WHEN searching', () => {
         expect(isTitleNav((await s.orch.search('tmp')).results[0], 0)).toBe(true);
     });
 
+    it('WHEN its absolute path is pasted THEN it is listed early and stays first', async () => {
+        const path = `/Users/me/${s.vault.getName()}/${NAMED}`;
+        expect([early(path), (await s.orch.search(path)).results[0].note_path]).toEqual([[NAMED], NAMED]);
+    });
+
     it('AND the query hits a direct-match rule THEN the rule decides, not the file name', () => {
         s.vault.write('tid_1_e.md', 'x\n', MTIME);
         expect(s.orch.fileNameMatches('tid_1_e')).toEqual([]);
@@ -253,6 +258,17 @@ describe('GIVEN a note named "tmp" and an index in memory WHEN the query also ha
     it('AND it was opened long ago THEN opened-after:7d excludes it', async () => {
         openedAt({ [NAMED]: Date.now() - 30 * DAY_MS });
         expect([early('opened-after:7d tmp'), await pinned('opened-after:7d tmp')]).toEqual([[], []]);
+    });
+
+    it.each([
+        ['absolute', `/Users/me/FakeVault/${NAMED}`],
+        ['partial', NAMED],
+    ])('AND the name is typed as an %s path THEN opened-after:7d still decides', async (_name, path) => {
+        const query = `opened-after:7d ${path}`;
+        openedAt({ [NAMED]: Date.now() - DAY_MS });
+        const recent = [early(query), await pinned(query)];
+        openedAt({ [NAMED]: Date.now() - 30 * DAY_MS });
+        expect([recent, [early(query), await pinned(query)]]).toEqual([[[NAMED], [NAMED]], [[], []]]);
     });
 
     it('AND the query hits a direct-match rule THEN the rule still decides', async () => {

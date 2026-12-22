@@ -1,6 +1,6 @@
 // FakeVault — an in-memory path→{content,mtime} map standing in for Obsidian's
 // Vault. This is the ENTIRE Obsidian surface the index path reads (search.ts
-// touches exactly: getMarkdownFiles / getFiles / getAbstractFileByPath /
+// touches exactly: getName / getMarkdownFiles / getFiles / getAbstractFileByPath /
 // cachedRead / readBinary / adapter (sidecar + OCR cache)).
 //
 // Lives in its own module — deliberately free of fake-indexeddb and of any
@@ -71,6 +71,7 @@ export class FakeVault {
     // an unchanged-image sweep (docs/research/image-ocr.md §4).
     readBinaryCalls = 0;
     adapter = new FakeAdapter();
+    getName(): string { return 'FakeVault'; }
 
     // Driver mutators — each is the data-residue of one Obsidian Vault event:
     write(path: string, content: string, mtime: number): void { this.files.set(path, { content, mtime }); }
