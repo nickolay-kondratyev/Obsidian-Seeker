@@ -3973,6 +3973,21 @@ export class SearchOrchestrator {
         return browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
     }
 
+    // The first topK notes of a browse, one row per note, in browseFilterOnly order.
+    // Dedups the sorted chunks inline: dedupByPath wants pre-scored input, and building
+    // a ScoredChunk for every match just to drop most would copy the whole matched set.
+    private browseRows(matched: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext, topK: number): ScoredChunk[] {
+        const seenPaths = new Set<string>();
+        const rows: ScoredChunk[] = [];
+        for (const c of this.browseFilterOnly(matched, filters, filterCtx)) {
+            if (seenPaths.has(c.note_path)) continue;
+            seenPaths.add(c.note_path);
+            rows.push(unscoredResult(c));
+            if (rows.length >= topK) break;
+        }
+        return rows;
+    }
+
     // The file's CURRENT mtime from the vault, not the indexed one: an edit made
     // outside Obsidian should count (for `opened-after:` and the tag browse order)
     // before the index catches up. undefined when the path is no longer a file.
@@ -4103,10 +4118,32 @@ export class SearchOrchestrator {
         return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry };
     }
 
+    // What the modal lists on the keystroke, ahead of the search: the notes of a
+    // tag-only query, else the exact file-name matches. null = cannot be judged now.
+    instantResults(query: string, topK = 10): ScoredChunk[] | null {
+        const filterCtx = this.buildFilterContext();
+        const { cleanedQuery, filters } = parseQuery(query, filterCtx);
+        if (cleanedQuery === '' && filters?.tags) return this.instantTagResults(filters, filterCtx, topK);
+        return this.fileNameMatches(query);
+    }
+
+    // The rows search() gives a tag-only query, without snippets (they need I/O).
+    // Unlike currentFrame(), it reads the last frame even while a delta runs: that
+    // delta may be embedding for a long time, and the frame is patched synchronously,
+    // so it is never half-applied. Such rows can miss the notes being indexed; search()
+    // adds them when the delta is done. Files deleted since are dropped here.
+    private instantTagResults(filters: QueryFilters, filterCtx: FilterContext, topK: number): ScoredChunk[] | null {
+        const frame = this.frameCache;
+        if (!frame || (filters.exclude?.length ?? 0) > 0) return null;
+        const mask = buildSelectionMask(frame.orderedChunks, frame.validRows, frame.tombstoneCount, compileMatcher(filters, filterCtx));
+        const matched = frame.orderedChunks.filter((c, i) => (!mask || mask[i]) && this.liveModifiedMs(c.note_path) !== undefined);
+        return this.browseRows(matched, filters, filterCtx, topK);
+    }
+
     // Files whose name or path is exactly the query text (file-name-match.ts), as bare rows:
     // what can be listed NOW. Synchronous, no model and no I/O, so the modal calls it
-    // on every keystroke. [] = no such file. null = files have that name, but the
-    // query's filters cannot be judged now (frame not resident, index changing, or
+    // (through instantResults) on every keystroke. [] = no such file. null = files have
+    // that name, but the query's filters cannot be judged now (frame not resident, index changing, or
     // `-term`, which needs note bodies): show nothing and use judgedFileNameMatches.
     fileNameMatches(query: string): ScoredChunk[] | null {
         const { files, filters, filterCtx } = this.fileNameCandidates(query);
@@ -4419,22 +4456,8 @@ export class SearchOrchestrator {
         // changes can never park the ordering out from under it again (audit
         // 2026-06-09 §1). Scores are honest zeros: nothing is scored here.
         if (cleanedQuery === '') {
-            const matchedChunks: ChunkMeta[] = [];
-            for (let i = 0; i < orderedChunks.length; i++) {
-                if (!mask || mask[i]) matchedChunks.push(orderedChunks[i]);
-            }
-            // Inline dedup-by-note over the sorted chunks (dedupByPath wants
-            // pre-scored input; building ScoredChunks for every match just to
-            // throw most away would copy the whole matched set).
-            const seenPaths = new Set<string>();
-            const results: ScoredChunk[] = [];
-            const browsed = this.browseFilterOnly(matchedChunks, filters, filterCtx);
-            for (const c of browsed) {
-                if (seenPaths.has(c.note_path)) continue;
-                seenPaths.add(c.note_path);
-                results.push(unscoredResult(c));
-                if (results.length >= topK) break;
-            }
+            const matchedChunks = orderedChunks.filter((_, i) => !mask || mask[i]);
+            const results = this.browseRows(matchedChunks, filters, filterCtx, topK);
             await this.hydrateBodies(results);
             for (const r of results) r.snippet = makeSnippet(r.content, [], RESULT_SNIPPET_MAX_CHARS);
             const entry = this.emptySearchEntry(query, cleanedQuery, filters, topK, searchId, idbReadMs, performance.now() - t0);

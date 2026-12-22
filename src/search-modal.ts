@@ -304,14 +304,14 @@ export class SeekerSearchModal extends Modal {
     // The currently displayed, ordered results — the array the keyboard model
     // indexes into via `selectedIndex`.
     private currentResults: ScoredChunk[] = [];
-    // The query of which only the file-name matches are listed, its search still
-    // unanswered; else null. They are exact matches for THAT query only, so
-    // scheduleSearch drops them as soon as the query no longer names a file.
+    // The query of which only the instant results (file-name matches, or a tag-only
+    // query's notes) are listed, its search still unanswered; else null. They answer
+    // THAT query only, so scheduleSearch drops them when a new query has none.
     private partialResultsQuery: string | null = null;
     // The query whose COMPLETE results are listed; null for a partial or empty list.
     private completeResultsQuery: string | null = null;
     // What the current search waits for, or why it failed: the line below its
-    // file-name matches while they are the only rows.
+    // instant results while they are the only rows.
     private searchStatus = SEARCHING_REST_STATUS;
     // The highlighted row the keyboard model acts on. Driven by ↑/↓ (from the
     // field) and by mouse hover; clamped to the result count on every render.
@@ -828,8 +828,8 @@ export class SeekerSearchModal extends Modal {
             this.renderEmpty();
             return;
         }
-        // No debounce for these: the user can open the file before the search starts.
-        if (this.showEarlyFileNameMatches(query)) {
+        // No debounce for these: the user can open a note before the search starts.
+        if (this.showEarlyResults(query)) {
             // An older search still in flight must not paint over them.
             this.currentSearch++;
         } else if (this.partialResultsQuery !== null) {
@@ -843,24 +843,25 @@ export class SeekerSearchModal extends Modal {
         else this.timer = window.setTimeout(run, DEBOUNCE_MS);
     }
 
-    // The file-name matches ahead of the search. Not over the complete results of the
-    // same query (a trailing space re-emits it): that would shrink the list to these
-    // rows and lose the row the user selected.
-    private showEarlyFileNameMatches(query: string): boolean {
+    // The instant results (file-name matches, or a tag-only query's notes) ahead of the
+    // search. Not over the complete results of the same query (a trailing space re-emits
+    // it): that would shrink the list to these rows and lose the row the user selected.
+    private showEarlyResults(query: string): boolean {
         if (this.completeResultsQuery === query.trim()) return false;
-        return this.showFileNameMatches(query, SEARCHING_REST_STATUS);
+        return this.showInstantResults(query, SEARCHING_REST_STATUS);
     }
 
-    // Paint the files named exactly like the query, with `status` on a line below
-    // them. False (nothing painted) when there are none, or none can be judged yet.
-    private showFileNameMatches(query: string, status: string): boolean {
+    // Paint what can be listed without waiting (SearchOrchestrator.instantResults), with
+    // `status` on a line below it. False (nothing painted) when there is nothing to list,
+    // or it cannot be judged yet.
+    private showInstantResults(query: string, status: string): boolean {
         // Rows already listed for this query stay while its filters cannot be judged
         // (`-term`, index changing): they passed when they were painted.
         const listed = this.partialResultsQuery === query.trim() ? this.currentResults : [];
-        return this.paintFileNameMatches(query, this.orchestrator.fileNameMatches(query) ?? listed, status);
+        return this.paintPartialResults(query, this.orchestrator.instantResults(query, MAX_RESULTS) ?? listed, status);
     }
 
-    private paintFileNameMatches(query: string, matches: ScoredChunk[], status: string): boolean {
+    private paintPartialResults(query: string, matches: ScoredChunk[], status: string): boolean {
         if (matches.length === 0) return false;
         // The previous query's entry must not label a click on these rows.
         this.latestSearchEntry = null;
@@ -883,18 +884,18 @@ export class SeekerSearchModal extends Modal {
         }
         // The typed query, not the search id: that changes only after the debounce.
         if (this.closed || this.lastQuery.trim() !== query) return;
-        // Not over the complete results, new or re-emitted (see showEarlyFileNameMatches).
+        // Not over the complete results, new or re-emitted (see showEarlyResults).
         if (this.completeResultsQuery === query.trim()) return;
-        if (this.paintFileNameMatches(query, matches, this.searchStatus)) return;
-        // Rows kept while they could not be judged (showFileNameMatches) no longer pass.
+        if (this.paintPartialResults(query, matches, this.searchStatus)) return;
+        // Rows kept while they could not be judged (showInstantResults) no longer pass.
         if (this.partialResultsQuery === query) this.renderStatus(this.searchStatus);
     }
 
-    // A search state message. It never removes the file-name matches: they stay
+    // A search state message. It never removes the instant results: they stay
     // openable while the model loads, and when it or the search fails.
     private showSearchStatus(query: string, status: string): void {
         this.searchStatus = status;
-        if (!this.showFileNameMatches(query, status)) this.renderStatus(status);
+        if (!this.showInstantResults(query, status)) this.renderStatus(status);
     }
 
     // Reflect the query kind in the view: the "Simple search" chip and the result
@@ -955,7 +956,10 @@ export class SeekerSearchModal extends Modal {
         this.beginInFlight();
         try {
             this.searchStatus = SEARCHING_REST_STATUS;
-            if (!this.showEarlyFileNameMatches(query)) this.setSearching();
+            // A model-free search answers at once: keep the rows the keystroke painted
+            // rather than paint them a second time just before the full results.
+            const listed = modelFree ? this.partialResultsQuery === query : this.showEarlyResults(query);
+            if (!listed) this.setSearching();
             const { results, entry } = await this.orchestrator.search(query, MAX_RESULTS);
             // Stale (a newer query landed) or the modal closed mid-search — in
             // the closed case `renderResults` would otherwise paint into

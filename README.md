@@ -103,7 +103,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 
 | Filter | Example | Meaning |
 |---|---|---|
-| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching and the embedding model: they list the matching notes, most recently modified first. Tags in frontmatter and in the note text both count. |
+| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words (other filters are fine, e.g. `#project .md`) skip semantic matching and the embedding model: they list the matching notes right away, most recently modified first, even while Seeker is indexing (notes still being indexed join the list when that is done). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Folder word | `parsing/`, `projects/parsing/` | Only notes under that folder. See [Folder shortcuts and aliases](#folder-shortcuts-and-aliases). |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
