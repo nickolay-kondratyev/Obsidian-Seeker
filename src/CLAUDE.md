@@ -19,6 +19,7 @@ Flat module layout; entry point is `main.ts` (esbuild bundles it to `../main.js`
 
 ## Conventions
 - Unit tests colocate as `foo.test.ts`. Test files with no same-named source (`atomic-commit.test.ts`, `drift-recovery.test.ts`, …) are cross-module invariant/scenario tests — do not "fix" the missing source file.
+- Open the search window only through `openSearchModal` in `main.ts`: it keeps at most one open.
 - All index mutations go through the coordinator's write lock; full reindex nukes the DB and subsumes queued deltas.
 - Nothing may diff the index against the live vault file list before `app.workspace.onLayoutReady` (the list is partial until then → mass false deletes); `main.ts` gates boot work + `create` on it, background drains on `vaultFileListLoaded`.
 - File ownership keys on `logger.producerId` (`<deviceId>-<vaultKey>`: sidecar own-file writes/compaction/self-exclusion, log + init file names), never on `logger.deviceId` (per physical device, cross-vault: forensics, report attribution) — vaults can share one plugins folder. Every sidecar reader skips the same device's OTHER vaults via `isSameDeviceOtherVaultProducer` (`sidecar.ts`; readers take a `SidecarSelf`). Pre-vault-key `*.<deviceId>.*` sidecar files are removed by the one-time boot migration (`legacy-sidecar-migration.ts`).

@@ -434,6 +434,14 @@ export class SeekerSearchModal extends Modal {
         this.onQueryInFlight = onQueryInFlight;
     }
 
+    get isClosed(): boolean {
+        return this.closed;
+    }
+
+    focusQuery(): void {
+        this.field?.focus();
+    }
+
     // Arm/reset the "query settled" debounce: CATCHUP_SETTLE_MS after the last
     // keystroke (modal still open, foreground) we tell the plugin the session is
     // idle so it can drain catch-up in the safest window.

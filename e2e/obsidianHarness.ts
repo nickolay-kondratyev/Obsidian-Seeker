@@ -1,4 +1,5 @@
 import * as childProcess from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { chromium } from "@playwright/test";
@@ -95,6 +96,8 @@ const E2E_VAULT_ID = "0e2e0e2e0e2e0e2e";
 const LAUNCH_TIMEOUT_MS = 60_000;
 /** Graceful-shutdown grace before SIGKILL in {@link ObsidianHarness.killAndWaitForExit}. */
 const FORCE_KILL_AFTER_MS = 10_000;
+/** A second launch only hands its URL over and exits (seconds, not a boot). */
+const URI_HANDOFF_TIMEOUT_MS = 30_000;
 const WINDOW_POLL_INTERVAL_MS = 250;
 /**
  * Physical Obsidian window size pre-seeded into the sandbox (see
@@ -149,14 +152,9 @@ export class ObsidianHarness {
 	private static async spawnAndConnect(): Promise<ObsidianHarness> {
 		const executablePath = ObsidianHarness.resolveObsidianPath();
 		const obsidianProcess = childProcess.spawn(executablePath, [
-			`--user-data-dir=${USER_DATA_DIR}`,
+			...ObsidianHarness.sandboxArgs(),
 			// Port 0 = OS-assigned; the concrete endpoint is read from stderr.
 			"--remote-debugging-port=0",
-			...(process.platform === "linux" ? ["--no-sandbox"] : []),
-			// Escape hatch for environment-specific Chromium flags (e.g.
-			// `--ozone-platform=headless` on display-less CI) without editing the harness.
-			// Space-separated flags only — quoting is NOT supported, so no flag values with spaces.
-			...(process.env["OBSIDIAN_E2E_EXTRA_ARGS"]?.split(" ").filter((arg) => arg !== "") ?? []),
 		]);
 		try {
 			const cdpEndpoint = await ObsidianHarness.waitForDevtoolsEndpoint(obsidianProcess);
@@ -168,6 +166,37 @@ export class ObsidianHarness {
 		} catch (error) {
 			obsidianProcess.kill();
 			throw error;
+		}
+	}
+
+	/** Flags every process of this sandbox needs; the shared user-data dir makes a second launch find the first. */
+	private static sandboxArgs(): string[] {
+		return [
+			`--user-data-dir=${USER_DATA_DIR}`,
+			...(process.platform === "linux" ? ["--no-sandbox"] : []),
+			// Escape hatch for environment-specific Chromium flags (e.g.
+			// `--ozone-platform=headless` on display-less CI) without editing the harness.
+			// Space-separated flags only — quoting is NOT supported, so no flag values with spaces.
+			...(process.env["OBSIDIAN_E2E_EXTRA_ARGS"]?.split(" ").filter((arg) => arg !== "") ?? []),
+		];
+	}
+
+	/**
+	 * Fires an `obsidian://` URL the way the Linux desktop does: launches the binary
+	 * again with the raw URL as its argument; that process hands it to the running
+	 * Obsidian and exits. WHY-NOT call the renderer's handler map: it takes
+	 * already-parsed params, so the percent-encoding would go untested.
+	 * Resolves once the second process exits; the app may still be handling the URL.
+	 */
+	async openUri(uri: string): Promise<void> {
+		const secondInstance = childProcess.spawn(
+			ObsidianHarness.resolveObsidianPath(),
+			[...ObsidianHarness.sandboxArgs(), uri],
+			{ stdio: "ignore", timeout: URI_HANDOFF_TIMEOUT_MS },
+		);
+		const [exitCode, signal] = await once(secondInstance, "exit");
+		if (exitCode !== 0) {
+			throw new Error(`e2e: URI handoff failed: uri=[${uri}] exitCode=[${exitCode}] signal=[${signal}]`);
 		}
 	}
 
@@ -216,6 +245,14 @@ export class ObsidianHarness {
 		if (!executed) {
 			throw new Error(`e2e: command did not execute: commandId=[${commandId}]`);
 		}
+	}
+
+	/** Unloads the plugin for the rest of this run, as the community-plugins toggle does. */
+	async disablePlugin(): Promise<void> {
+		await this.page.evaluate(
+			(id) => (window as unknown as { app: any }).app.plugins.disablePlugin(id),
+			PLUGIN_ID,
+		);
 	}
 
 	// --- launch internals ---------------------------------------------------

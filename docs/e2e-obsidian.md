@@ -18,12 +18,13 @@ here. Plan of record: ticket `nid_t5n3efu9vt5yk1drwg27q2uog_e`.
 | `scripts/setup-obsidian-bin.sh` | Linux-only: download + cache a pinned Obsidian tarball, print the binary path. |
 | `scripts/run-e2e-obsidian.sh` | Entry point: resolve `OBSIDIAN_PATH`, default headless flags (Linux, no display), `npm run build`, run Playwright. |
 | `e2e/obsidianHarness.ts` | Assembles the vault, seeds the sandbox, spawns Obsidian, attaches over CDP, enables the plugin. |
-| `e2e/search.e2e.ts` | The suite (one Obsidian launch, serial). |
+| `e2e/search.e2e.ts` | The search suite (one Obsidian launch, serial). |
+| `e2e/uri.e2e.ts` | The `obsidian://seeker` suite (own Obsidian launch, no index needed). |
 | `e2e/playwright.config.ts`, `e2e/tsconfig.json` | Runner config; `npm run typecheck` (root) is the type gate. |
 
 ## What the suite covers
 
-One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
+Plugin DEFAULT settings (no `data.json`). `e2e/search.e2e.ts`, serial, one Obsidian launch:
 
 - **a.** `seeker:search` opens the modal with the query field focused.
 - **a2.** Clicking the left-ribbon button (binoculars icon) opens the same modal.
@@ -133,6 +134,14 @@ note" signal):
   long enough to clear the chunker's 50-char `minChunkChars` or the image yields
   zero indexable chunks. Cold-run only: streams tesseract core + the eng pack
   from a CDN before the first recognise (cached in `userdata/` thereafter).
+
+`e2e/uri.e2e.ts` fires raw percent-encoded URLs with `ObsidianHarness.openUri`: a second
+launch of the binary on the same user-data dir hands the URL to the running Obsidian.
+It covers: the plain URL (empty, focused field), the 7-day URL (filter pill), a repeat
+while search is open (plain: same window and text, focused; with a query: replaced; always
+one window), a new window after Escape, and plugin disable closing the window.
+`&mode=open` is not covered (ticket `nid_lueflkttrdedaaloim4qvxdgk_e`). Nor is the desktop's own
+`obsidian://` scheme registration (`xdg-open`, Flatpak).
 
 ## Vault and caches under `.tmp/e2e/`
 

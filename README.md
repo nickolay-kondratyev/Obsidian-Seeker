@@ -68,6 +68,17 @@ Inside the search window:
 
 With the mouse: click opens, `Cmd/Ctrl`-click opens in a new tab, `Shift`-click inserts a link.
 
+## Open search from outside Obsidian
+
+Bind these links to a system shortcut or a script:
+
+| Link | Opens |
+|---|---|
+| `obsidian://seeker` | Search. If it is already open, your text stays and the search box gets the focus. |
+| `obsidian://seeker?query=opened-after%3A7d%20` | Search with this query, here notes opened in the last 7 days. It replaces a search that is already open. |
+
+Percent-encode the query (`:` is `%3A`, a space is `%20`, `#` is `%23`).
+
 ## Search window size and position
 
 On desktop, drag the top edge of the search window to move it, or its sides, bottom or bottom corners to resize it. It reopens the way you left it on that device. To go back to the default, double-click the top edge or use **Settings → Display → Reset window**.

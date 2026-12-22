@@ -21,3 +21,9 @@ How to fire the URL is NOT settled — decide at implementation, in this order o
 3. Last resort: call `plugin.openSearchModal(query)` / `plugin.openTopResult(query)` directly — this only tests the plugin methods, not the URL wiring, so say so in the test name.
 Assertions: default mode → `.seeker-modal` visible and `.seeker-edit` text equals the query, then results as in the basic suite; `mode=open` with the `kw-zipalign` query → `app.workspace.getActiveFile()?.path === '29843.md'` and no `.seeker-modal` in the DOM.
 
+
+## Notes
+
+**2026-12-22T00:02:00Z**
+
+tid_1082_e covered the search half: e2e/uri.e2e.ts fires raw URLs through ObsidianHarness.openUri (option 2, second instance; works headless, ~0.3 s). Left: `mode=open` opens the top hit with no search window (needs an indexed vault), and a query URL that shows results.

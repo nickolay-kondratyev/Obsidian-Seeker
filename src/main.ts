@@ -839,11 +839,16 @@ export default class SeekerPlugin extends Plugin {
     // device-lost handler) can't resurrect a teardown-in-progress iframe.
     private unloading = false;
 
+    // The last search window opened; it may be closed already (isClosed).
+    private searchModal: SeekerSearchModal | null = null;
+
     onunload() {
         this.unloading = true;
         // First thing, synchronously: a session whose record isn't closed at
         // next boot reads as a crash. Reload/disable/quit all pass through here.
         this.forensics?.markCleanEnd();
+        // Obsidian leaves it on screen, where the next plugin instance cannot find it.
+        this.searchModal?.close();
         this.embedder.teardown();
         void this.ocrEngine?.teardown?.();
         void this.openHistory?.dispose();
@@ -1985,11 +1990,21 @@ export default class SeekerPlugin extends Plugin {
         this.searchWindowStore?.reset();
     }
 
+    // At most one search window: with one open, no query focuses it and keeps its
+    // text; a query replaces it.
     private openSearchModal(initialQuery = ''): void {
+        const openModal = this.searchModal?.isClosed === false ? this.searchModal : null;
+        if (openModal && !initialQuery.trim()) {
+            openModal.focusQuery();
+            return;
+        }
+        // Closed before the new one opens, so its "search ended" report cannot
+        // override the new window's "search active".
+        openModal?.close();
         this.pushTaskContext('search');
         try {
             const wasLoaded = this.embedder.loaded;
-            new SeekerSearchModal(
+            const modal = new SeekerSearchModal(
                 this.app,
                 this.orchestrator,
                 this.logger,
@@ -2002,7 +2017,9 @@ export default class SeekerPlugin extends Plugin {
                 this.recents,
                 () => this.saveSettings(),
                 this.searchWindowStore,
-            ).open();
+            );
+            modal.open();
+            this.searchModal = modal;
         } catch (e) {
             // Synchronous failure path (rare — only if the Modal ctor throws).
             this.logger.appendError('seeker-search:open', e).catch(() => {});
@@ -2056,6 +2073,7 @@ export default class SeekerPlugin extends Plugin {
     // desktop runs one unbounded burst (no caps). Fire-and-forget; cheap no-op
     // unless something was deferred (catchUpPending) and we're in a safe window.
     private runCatchUp(): void {
+        if (this.unloading) return;  // closing the search window on unload lands here
         if (!this.catchUpPending || this.catchUpRunning || !this.embedder.loaded || !this.orchestrator) return;
         if (!this.vaultFileListLoaded) return;  // its computeDelta would read a partial file list; a later trigger drains
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
@@ -2122,6 +2140,7 @@ export default class SeekerPlugin extends Plugin {
     // (the ladder is tokenizer-only). On exhaustion: indexHealth='degraded' +
     // console.error (NO Notice on this path), surfaced on the settings page.
     private runDriftRecovery(): void {
+        if (this.unloading) return;  // closing the search window on unload lands here
         if (!this.driftRecoveryPending || this.driftRecoveryRunning || !this.orchestrator) return;
         if (!this.vaultFileListLoaded) return;  // its sidecar hydrate reconciles against the live file list; a later trigger retries
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
