@@ -634,6 +634,31 @@ export function openedAfterActivityMs(ctx: FilterContext | undefined, path: stri
     return Math.max(opened, modified);
 }
 
+// Which filters the file's path and its open/modified times decide, without the index.
+// A Record over every key, so a new filter must state its answer here.
+const DECIDED_WITHOUT_INDEX: Record<keyof QueryFilters, boolean> = {
+    includePaths: true,
+    includeFolders: true,
+    folderNote: true,
+    fileTypes: true,
+    openedAfter: true,
+    tags: false,
+    tagsMatchAll: false,
+    frontmatter: false,
+    numeric: false,
+    numericTypeMismatch: false,
+    dateAfter: false,
+    dateBefore: false,
+    exclude: false,
+};
+
+/** True when compileMatcher(f) reads nothing of a chunk but its `note_path`, so it can
+ *  also judge a file that is not indexed yet. */
+export function filtersNeedNoIndex(f: QueryFilters): boolean {
+    return (Object.keys(DECIDED_WITHOUT_INDEX) as Array<keyof QueryFilters>)
+        .every(key => DECIDED_WITHOUT_INDEX[key] || !f[key]);
+}
+
 /**
  * Compile a QueryFilters into a fast per-chunk predicate. Globs, lowercased
  * filter tags, numeric clauses, and parsed date bounds are computed ONCE here;

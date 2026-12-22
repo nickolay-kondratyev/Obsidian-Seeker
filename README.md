@@ -136,7 +136,7 @@ Under **Settings → Seeker → Folder aliases** you can map a short folder word
 
 ## Exact file names
 
-Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It lists at most five files that share the name.
+Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It also works with filters; a note that is not indexed yet is then listed only if the filters are about its path, file type or last-opened time, because tags, properties and dates come from the index. It lists at most five files that share the name.
 
 A pasted path works too: the absolute path (`/Users/me/MyVault/inbox/tmp.md`), the path inside the vault (`inbox/tmp.md`), or only its last part (`projects/inbox/tmp.md` for `work/projects/inbox/tmp.md`). An absolute path is recognized by the name of the vault folder, so it also works when it was copied on another device.
 

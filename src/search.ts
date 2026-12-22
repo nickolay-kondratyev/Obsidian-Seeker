@@ -49,7 +49,7 @@ import { sourceRowsOf, scannedSourceRows, similarityQueries, rankSimilarNotes, t
 import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
-import { parseQuery, compileMatcher, excludedNotePaths, openedAfterActivityMs } from './query-parser';
+import { parseQuery, compileMatcher, filtersNeedNoIndex, excludedNotePaths, openedAfterActivityMs } from './query-parser';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey } from './direct-match';
 import { filesNamed, leadingFileNameMatches } from './file-name-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
@@ -4143,12 +4143,18 @@ export class SearchOrchestrator {
     // Files whose name or path is exactly the query text (file-name-match.ts), as bare rows:
     // what can be listed NOW. Synchronous, no model and no I/O, so the modal calls it
     // (through instantResults) on every keystroke. [] = no such file. null = files have
-    // that name, but the query's filters cannot be judged now (frame not resident, index changing, or
-    // `-term`, which needs note bodies): show nothing and use judgedFileNameMatches.
+    // that name, but the query's filters cannot be judged now (they need the index and it is not
+    // resident or is changing, the opens may be unread, or `-term` needs note bodies): show nothing and use judgedFileNameMatches.
     fileNameMatches(query: string): ScoredChunk[] | null {
         const { files, filters, filterCtx } = this.fileNameCandidates(query);
         if (files.length === 0 || !filters) return fileNameResults(files);
         const frame = this.currentFrame();
+        if (filtersNeedNoIndex(filters)) {
+            const passing = filesPassingWithoutIndex(files, filters, filterCtx);
+            // Before the first search the opens may not be read yet, so a "no" is not final.
+            const mayPassLater = filters.openedAfter !== null && !frame && passing.length < files.length;
+            return mayPassLater ? null : fileNameResults(passing);
+        }
         if (!frame || (filters.exclude?.length ?? 0) > 0) return null;
         const rows = selectionRowsOf(frame, files);
         const mask = buildSelectionMask(rows.orderedChunks, rows.validRows, rows.tombstoneCount, compileMatcher(filters, filterCtx));
@@ -4162,6 +4168,7 @@ export class SearchOrchestrator {
         const { files, filters, filterCtx } = this.fileNameCandidates(query);
         if (files.length === 0 || !filters) return fileNameResults(files);
         if (filters.openedAfter) await this.refreshOpenHistory();
+        if (filtersNeedNoIndex(filters)) return fileNameResults(filesPassingWithoutIndex(files, filters, filterCtx));
         const frame = await this.ensureFrame();
         if (!frame) return [];
         const rows = selectionRowsOf(frame, files);
@@ -5830,6 +5837,13 @@ function selectionRowsOf(frame: ResidentFrame, files: readonly TFile[]): Selecti
         if (!frame.validRows[i]) rows.tombstoneCount++;
     });
     return rows;
+}
+
+// For filters that need no index (filtersNeedNoIndex): a file created moments ago is
+// judged like any other, by the same matcher as the ranked results.
+function filesPassingWithoutIndex(files: readonly TFile[], filters: QueryFilters, filterCtx: FilterContext): TFile[] {
+    const matches = compileMatcher(filters, filterCtx);
+    return files.filter(f => matches(fileNameResult(f)));
 }
 
 // A file passes when at least one of its rows is selected, as in the ranked results.

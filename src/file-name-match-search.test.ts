@@ -299,6 +299,24 @@ describe('GIVEN a note named "tmp" and an index in memory WHEN the query also ha
         expect([early('fresh #action'), await pinned('fresh #action')]).toEqual([[], []]);
     });
 
+    // These filters need only the live vault and the open history, never the index.
+    it.each([
+        ['its age', 'opened-after:7d'],
+        ['its folder', 'new/'],
+        ['its path', 'path:"new/*"'],
+        ['its file type', '.md'],
+    ])('AND the file is not indexed THEN a filter on %s still lists it early and first', async (_name, filter) => {
+        s.vault.write('new/fresh.md', 'new\n', MTIME);
+        openedAt({ 'new/fresh.md': Date.now() });
+        const query = `${filter} /Users/me/${s.vault.getName()}/new/fresh.md`;
+        expect([early(query), (await s.orch.search(query)).results[0]?.note_path]).toEqual([['new/fresh.md'], 'new/fresh.md']);
+    });
+
+    it('AND the file is not indexed and fails the filter THEN it is not listed', async () => {
+        s.vault.write('new/fresh.md', 'new\n', MTIME);
+        expect([early('fresh archive/'), await pinned('fresh archive/')]).toEqual([[], []]);
+    });
+
     it('AND the file was deleted THEN it is not listed', async () => {
         s.vault.remove(NAMED);
         expect([early('tmp #action'), await pinned('tmp #action')]).toEqual([[], []]);
