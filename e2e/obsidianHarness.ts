@@ -61,7 +61,7 @@ export interface DatedFixtureNote {
  */
 export const DATE_FILTER_TOKEN = "Kwolvexdatefixture";
 /**
- * Notes for the after:/before: date-filter test. Their mtimes are set with
+ * Notes for the last-opened filter and row-date tests. Their mtimes are set with
  * `fs.utimesSync` BEFORE Obsidian loads the vault: Seeker's default date field
  * is file-modified time, read from disk at index time.
  */

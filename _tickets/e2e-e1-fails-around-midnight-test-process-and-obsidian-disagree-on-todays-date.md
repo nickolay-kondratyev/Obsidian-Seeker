@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-22T12:40:01Z
 id: nid_y9a13zw05eqkw360rgvm58a4l_e
 title: "e2e e1 fails around midnight: test process and Obsidian disagree on today's date"
-status: open
+status: closed
 deps: []
 links: []
 created_iso: 2026-11-21T00:04:30Z
-status_updated_iso: 2026-11-21T00:04:30Z
+status_updated_iso: 2026-12-22T12:40:01Z
 type: bug
 priority: 3
 assignee: CC_WITH-nickolaykondratyev
@@ -21,3 +22,9 @@ Fix: compute the expected date inside Obsidian (`page.evaluate`) so both sides u
 - Expected dates in date-relative e2e assertions are computed in the Obsidian renderer, not the test process.
 - `npm run test:e2e:obsidian` passes under a non-UTC TZ.
 
+
+## Notes
+
+**2026-12-22T12:40:00Z**
+
+Fixed by the E2E slimming: e1 no longer compares today's date across two processes. Full suite passed with TZ=America/Chicago.

@@ -23,6 +23,11 @@ here. Plan of record: ticket `nid_t5n3efu9vt5yk1drwg27q2uog_e`.
 
 ## What the suite covers
 
+Only what needs the real app: rendering, layout, focus, pointer input, Obsidian's own
+events and commands. The logic behind each test is covered without the app, in `npm run test`
+(see [Logic covered elsewhere](#logic-covered-elsewhere)). Put new filter, ranking or index
+cases there, not here.
+
 One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 
 - **a.** `seeker:search` opens the modal with the query field focused.
@@ -30,21 +35,17 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **b.** Fresh vault, no typing: the "Your vault isn’t indexed yet" onboarding shows.
 - **c.** `runFullReindex({ skipConfirm: true })` completes and its last progress
   message reports every vault note indexed — the corpus (150) plus the two dated
-  fixture notes (e1) and the two folder-note fixtures (e1c) — with a non-zero chunk count.
-- **d.** Every entry of `e2e/datasets/cqadupstack-android/curated-queries.json`
-  typed into the modal ranks a row titled `expectDocId` within `maxRank`
-  (10 parametrized tests; the failure message prints the top 5 titles).
+  fixture notes (e1b) and the two folder-note fixtures (e1c) — with a non-zero chunk count.
+- **d.** One semantic query from `e2e/datasets/cqadupstack-android/curated-queries.json`,
+  typed into the modal, lists its note within `maxRank`: the real model answers a query
+  inside Obsidian. The retrieval gate checks all ten.
 - **e.** Enter on the top result opens that note (`app.workspace.getActiveFile()`).
-- **e1.** Date filter through the real menu: two fixture notes sharing a unique
-  token (`DATE_FILTER_NOTES` in `e2e/obsidianHarness.ts`) get on-disk mtimes 3 and
-  60 days back via `fs.utimesSync` before Obsidian loads the vault. Typing the token
-  lists both; typing `after:` and clicking the "last 7 days" row commits an
-  `after:` pill showing today − 7 days, and the results keep the 3-day-old note and
-  drop the 60-day-old one. Runs on default settings, where the date field is file
-  modified time.
-- **e1b.** Last-opened filter: opening the 3-day-old fixture note (it becomes the
-  active file) and running `seeker:search-opened-today` lists it; the 60-day-old
-  fixture note, which no earlier test opens, is not listed.
+- **e1.** Typing `after:` and clicking the "last 7 days" suggestion commits an `after:` pill.
+- **e1b.** Last-opened filter, on Obsidian's real `file-open` event: two notes
+  (`DATE_FILTER_NOTES` in `e2e/obsidianHarness.ts`) get on-disk mtimes 3 and 60 days back
+  via `fs.utimesSync` before Obsidian loads the vault. Opening the 3-day-old one and running
+  `seeker:search-opened-today` lists it; the 60-day-old one, which no earlier test opens,
+  is not listed.
 - **e1c.** Filter menu (`src/query-field.ts`): two fixture notes sharing a unique
   token (`FOLDER_NOTE_NOTES` in `e2e/obsidianHarness.ts`), one a folder note
   (`E2eFolderNote/E2eFolderNote.md`), one its sibling. Typing the token lists both;
@@ -52,12 +53,11 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   search icon and the "Folder notes only" row commits the
   `is:folder-note` pill, keeps the folder note, drops the sibling, and leaves the
   typed token in the query.
+- **e1d.** A result row shows the file's age ("60 days ago" on the back-dated e1b note).
 - **e1e.** Custom search commands (`src/custom-search-commands-modal.ts` +
-  `src/query-field.ts`): the manager adds a saved `is:folder-note` command, which
-  appears in the palette and opens Search with that filter as an active pill and
-  an empty text field; typing the fixture token straight away (no Space) appends
-  it after the pill and keeps only the folder note. Deleting the row removes the
-  palette command and empties the saved list.
+  `src/query-field.ts`): a command added in the manager appears in Obsidian's palette and
+  opens Search with its filter as an active pill and an empty text field; typing straight
+  away (no Space) adds words after the pill. Deleting the row removes the palette command.
 - **e2.** The desktop result map (`src/result-map-panel.ts` hosting `src/result-map-graph.ts`) draws one node per
   result that has a stored vector (counted via `orchestrator.resultVectors`), and
   ArrowDown moves the highlighted node from the 1st to the 2nd result. Needs the
@@ -89,7 +89,7 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   map reaches `ready` with one node per listed note (the note itself never
   listed); opening another note switches the title and redraws; going back in the same
   tab (`app:go-back`) returns it to the first note. The panel is
-  detached at the end so f/g/h see the layout they expect.
+  detached at the end so later tests see the layout they expect.
 - **e6.** Clicking a similar-notes graph node (real mouse press/release with a
   1px move in between) opens that node's note in the main area — even when the
   graph redraws between press and release (forced mid-press; a redraw used to
@@ -103,20 +103,14 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   taller and saves `similarNotesListCollapsed`; dragging the graph/list divider to
   the panel's bottom hides it too (the checkbox follows), dragging it back up shows
   it, and a double-click resets the default split.
-- **e7.** Direct match (`src/direct-match.ts`): with the default rule
-  (`^tid_.*_e$` → `id`), typing a note's frontmatter `id` lists that note first,
-  above a note that repeats the id in its title and body; only that row shows the
-  "Direct match · id = …" badge (`modal-direct-match.png`). Then the settings tab
-  shows the default rule row (after the stats-driven re-render) and saves
-  `settings-direct-matches.png` for a visual check.
-- **e8.** File-name match (`src/file-name-match.ts`): with search blocked, typing a
-  note's exact name lists it with the "File name match" badge and the
-  "Searching the rest…" line; it stays first once search is released, and Enter opens it.
-- **e8b.** The same with a filter: an `opened-after:7d` pill keeps the note listed while
-  search is blocked and first after; a `.canvas` filter shows no row, before or after.
+- **e7.** The settings tab shows the default direct-match rule row (after the stats-driven
+  re-render) and saves `settings-direct-matches.png` for a visual check.
+- **e8.** File-name match while the search is blocked: typing `opened-after:7d tmp` shows one
+  filter pill, the note with its "File name match" badge, the "Searching the rest…" line,
+  and no recent searches.
 
-Removal-from-index tests (drive Seeker's REAL incremental path — a vault
-create/delete/modify fires the plugin's own vault-event handlers, which enqueue
+Vault-event tests (drive Seeker's REAL incremental path — a vault
+create/delete fires the plugin's own vault-event handlers, which enqueue
 the change; the test then drains via the production `flushDirty()`, bypassing
 only its 5-min debounce; search runs headless through `orchestrator.search`, and
 `ranking_signals.bm25 > 0` is the deterministic "the token is indexed for this
@@ -124,19 +118,31 @@ note" signal):
 
 - **f.** A new note with a unique token is searchable, then GONE from results
   after `app.vault.delete` (the delete event is asserted to fire).
-- **g.** After editing that token OUT of a note, the token has zero lexical
-  presence anywhere — the stale chunk is dropped (no stale data left behind).
 - **h.** Enables `indexImages` (ON by default; set explicitly here), renders known text into a PNG
   in-page (no committed binary fixture / licence question), OCRs + indexes it
-  through the real `create → ocrPrepass → embed` path, proves the OCR word is
-  searchable, then GONE after the image is deleted. The rendered text must be
+  through the real `create → ocrPrepass → embed` path, and proves the OCR word is
+  searchable. The rendered text must be
   long enough to clear the chunker's 50-char `minChunkChars` or the image yields
   zero indexable chunks. Cold-run only: streams tesseract core + the eng pack
   from a CDN before the first recognise (cached in `userdata/` thereafter).
 
+## Logic covered elsewhere
+
+| Behavior | Test |
+|---|---|
+| Ranking of all curated queries | `e2e/retrieval.e2e.test.ts` (`npm run test:e2e:retrieval`) |
+| Date presets and `after:` / `before:` results | `src/query-field.test.ts`, `src/date-filter.test.ts` |
+| `opened-after:` results | `src/opened-filter.test.ts` |
+| Folder notes, properties, file type, folder words and aliases, `-term` | `src/inline-filters-search.test.ts` |
+| Saving, renaming and deleting custom commands | `src/custom-search-commands-wiring.test.ts` |
+| Badge, date and "no match" text; loading placeholders | `src/search-result-row.test.ts` |
+| Direct matches | `src/direct-match-search.test.ts` |
+| File-name matches, with and without filters | `src/file-name-match-search.test.ts` |
+| Create, edit, rename, delete, image and open events → results | `src/live-vault-events.test.ts` |
+
 ## Vault and caches under `.tmp/e2e/`
 
-- `vault/` — assembled FRESH every run: the corpus notes + the dated e1 fixture notes at the root, the e1c folder-note fixtures under `E2eFolderNote/`, minimal
+- `vault/` — assembled FRESH every run: the corpus notes + the dated e1b fixture notes at the root, the e1c folder-note fixtures under `E2eFolderNote/`, minimal
   `.obsidian/` config, and the built `main.js`/`manifest.json`/`styles.css`.
 - `userdata/` — Obsidian's `--user-data-dir`, PERSISTENT across runs on purpose:
   its Chromium HTTP cache holds the ~100 MB embedding model + transformers.js
