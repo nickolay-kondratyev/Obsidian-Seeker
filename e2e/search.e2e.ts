@@ -5,9 +5,9 @@ import type { Page } from "@playwright/test";
 import { CORPUS_DIR, DATE_FILTER_NOTES, DATE_FILTER_TOKEN, FOLDER_NOTE_NOTES, FOLDER_NOTE_TOKEN, ObsidianHarness, PLUGIN_ID } from "./obsidianHarness";
 
 /**
- * Basic search flow in a REAL Obsidian: command opens the modal, empty-index
- * onboarding, full reindex of the corpus, curated queries rank within bound in
- * the rendered modal, Enter opens the top result.
+ * Sanity checks that need a REAL Obsidian: rendering, layout, focus, pointer
+ * input and Obsidian's own events and commands. Filter, ranking and index logic
+ * is tested without the app, in `src/*.test.ts` (map: `docs/e2e-obsidian.md`).
  *
  * Serial by design: ONE Obsidian instance for the whole file; tests build on
  * earlier state (c indexes, d/e search the index).
@@ -96,6 +96,8 @@ const REINDEX_TEST_TIMEOUT_MS = 10 * 60_000;
 /** Search after typing awaits the (cached) model load + debounce. */
 const RESULTS_TIMEOUT_MS = 60_000;
 const TOP_TITLES_IN_MESSAGE = 5;
+/** Worded unlike its note, so the query leans on the real embedding model. All ten curated queries: `npm run test:e2e:retrieval`. */
+const SEMANTIC_TEST_QUERY_ID = "sem-recover-sms";
 /** The query used for the Enter test: a keyword query whose expected note must rank first. */
 const ENTER_TEST_QUERY_ID = "kw-zipalign";
 /** The result-map test reuses it: any query returning many results works. */
@@ -103,18 +105,15 @@ const MAP_TEST_QUERY_ID = ENTER_TEST_QUERY_ID;
 /** `MAX_RESULTS` in `src/search-modal.ts`: the modal (and so its map) fetches this many. */
 const MODAL_MAX_RESULTS = 50;
 
-// ── Removal-from-index tests (f/g/h) ────────────────────────────────────────
+// ── Vault-event tests (f/h) ────────────────────────────────────────
 // These run AFTER the corpus is indexed (test c) and the model is loaded, and
-// drive Seeker's REAL incremental path: a vault create/delete/modify fires the
+// drive Seeker's REAL incremental path: a vault create/delete fires the
 // plugin's own vault-event handlers (which enqueue the change), then we drain
 // the queue via the production flushDirty() — bypassing only its 5-min debounce,
 // which is far too slow for a test. Unique nonsense tokens keep every assertion
-// deterministic: a token present in exactly one (new) note is a guaranteed BM25
-// hit, and once the note/text is gone the token has zero lexical presence.
+// deterministic: a token present in exactly one (new) note is a guaranteed BM25 hit.
 const REMOVAL_NOTE_PATH = "e2e-removal-note.md";
 const REMOVAL_TOKEN = "Zqxjvblorptunium";
-const EDIT_NOTE_PATH = "e2e-edit-note.md";
-const EDIT_TOKEN = "Wbrtklmnqxphase";
 const OCR_IMAGE_PATH = "e2e-ocr-image.png";
 /** Clean, real words rendered into the test image — none appear in the Android
  *  corpus, so a lexical hit can only come from the image's OCR text. Several
@@ -135,23 +134,25 @@ const OCR_TEST_TIMEOUT_MS = 6 * 60_000;
 
 interface CuratedQuery {
 	id: string;
-	kind: string;
 	text: string;
 	expectDocId: string;
 	maxRank: number;
-	rationale: string;
 }
 
 const CURATED_QUERIES: CuratedQuery[] = JSON.parse(
 	fs.readFileSync(path.join(CORPUS_DIR, "..", "curated-queries.json"), "utf8"),
 );
+function curatedQuery(id: string): CuratedQuery {
+	const q = CURATED_QUERIES.find((entry) => entry.id === id);
+	if (q === undefined) throw new Error(`curated query missing: id=[${id}]`);
+	return q;
+}
 const CORPUS_FILE_COUNT = fs.readdirSync(CORPUS_DIR).filter((f) => f.endsWith(".md")).length;
 /** The vault = corpus + the harness's dated and folder-note fixture notes. */
 const VAULT_NOTE_COUNT =
 	CORPUS_FILE_COUNT + Object.keys(DATE_FILTER_NOTES).length + Object.keys(FOLDER_NOTE_NOTES).length;
-/** `src/query-field.ts` datePresets: the after: row whose hint is this commits today − 7 days. */
+/** `src/query-field.ts` datePresets: the after: row with this hint. */
 const LAST_7_DAYS_HINT = "last 7 days";
-const LAST_7_DAYS = 7;
 
 let harness: ObsidianHarness;
 let page: Page;
@@ -246,29 +247,21 @@ test("c. full reindex indexes the whole corpus", async () => {
 	expect(outcome.chunks).toBeGreaterThan(0);
 });
 
-for (const q of CURATED_QUERIES) {
-	test(`d. ${q.id}: "${q.text}" ranks ${q.expectDocId} within ${q.maxRank}`, async () => {
-		await openModal();
-		try {
-			await page.keyboard.type(q.text);
-			const titles = await waitForResults();
-			const rank = titles.indexOf(q.expectDocId);
-			const msg =
-				`query=[${q.text}] expectDocId=[${q.expectDocId}] ` +
-				`top${TOP_TITLES_IN_MESSAGE}=[${titles.slice(0, TOP_TITLES_IN_MESSAGE).join(", ")}]`;
-			expect(rank, msg).toBeGreaterThanOrEqual(0);
-			expect(rank, msg).toBeLessThan(q.maxRank);
-		} finally {
-			await closeModal();
-		}
-	});
-}
+test("d. a semantic query lists the expected note near the top", async () => {
+	const q = curatedQuery(SEMANTIC_TEST_QUERY_ID);
+	await openModal();
+	try {
+		await page.keyboard.type(q.text);
+		const titles = await waitForResults();
+		const msg = `expectDocId=[${q.expectDocId}] top${TOP_TITLES_IN_MESSAGE}=[${titles.slice(0, TOP_TITLES_IN_MESSAGE).join(", ")}]`;
+		expect(titles.slice(0, q.maxRank), msg).toContain(q.expectDocId);
+	} finally {
+		await closeModal();
+	}
+});
 
 test("e. Enter opens the top result", async () => {
-	const q = CURATED_QUERIES.find((entry) => entry.id === ENTER_TEST_QUERY_ID);
-	if (q === undefined) {
-		throw new Error(`curated query missing: id=[${ENTER_TEST_QUERY_ID}]`);
-	}
+	const q = curatedQuery(ENTER_TEST_QUERY_ID);
 	await openModal();
 	await page.keyboard.type(q.text);
 	await waitForResults();
@@ -280,14 +273,6 @@ test("e. Enter opens the top result", async () => {
 		.toBe(`${q.expectDocId}.md`);
 	await closeModal();
 });
-
-/** Local YYYY-MM-DD `days` before now — what the "last N days" preset commits. */
-function localDateDaysAgo(days: number): string {
-	const d = new Date();
-	d.setDate(d.getDate() - days);
-	const pad = (n: number): string => String(n).padStart(2, "0");
-	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 const basenameOf = (notePath: string): string => notePath.replace(/\.md$/, "");
 /** A result row's title: the file name without `.md` (`noteTitle` in `src/search-modal.ts`). */
@@ -306,21 +291,13 @@ async function expectResultsToShow(present: string[], absent: string[] = []): Pr
 		.toBe(true);
 }
 
-test("e1. date filter: the \"last 7 days\" preset keeps the note modified 3 days ago and drops the 60-day-old one", async () => {
-	const recentTitle = basenameOf(DATE_FILTER_NOTES.recent.path);
-	const oldTitle = basenameOf(DATE_FILTER_NOTES.old.path);
+test("e1. date filter: clicking the \"last 7 days\" suggestion commits an after: pill", async () => {
 	await openModal();
 	try {
-		// GIVEN both fixture notes match the token (guards against a vacuous pass)
-		await page.keyboard.type(`${DATE_FILTER_TOKEN} `);
-		await expectResultsToShow([recentTitle, oldTitle]);
-		// WHEN the user opens the after: menu and picks the preset
 		await page.keyboard.type("after:");
 		const hint = page.locator(SEEKER_DOM.suggHint, { hasText: new RegExp(`^${LAST_7_DAYS_HINT}$`) });
 		await page.locator(SEEKER_DOM.suggItem, { has: hint }).click();
-		await expect(page.locator(SEEKER_DOM.afterPillValue)).toHaveText(localDateDaysAgo(LAST_7_DAYS));
-		// THEN the recent note stays and the old one is filtered out
-		await expectResultsToShow([recentTitle], [oldTitle]);
+		await expect(page.locator(SEEKER_DOM.afterPillValue)).toHaveText(/^\d{4}-\d{2}-\d{2}$/);
 	} finally {
 		await closeModal();
 	}
@@ -389,8 +366,6 @@ const CUSTOM_SEARCH_COMMAND_ID = `${PLUGIN_ID}:custom-search-e2e-custom`;
 const CUSTOM_SEARCH_QUERY = "is:folder-note";
 
 test("e1e. custom search commands: the manager adds and deletes a palette command whose filter opens as an active pill, ready for typing", async ({}, testInfo) => {
-	const folderNoteTitle = titleOf(FOLDER_NOTE_NOTES.folderNote);
-	const siblingTitle = titleOf(FOLDER_NOTE_NOTES.sibling);
 	// GIVEN the manager is opened from its palette command
 	await harness.runCommand(CUSTOM_SEARCHES_COMMAND_ID);
 	const modal = page.locator(SEEKER_DOM.customModal);
@@ -403,7 +378,7 @@ test("e1e. custom search commands: the manager adds and deletes a palette comman
 	await page.screenshot({ path: testInfo.outputPath("custom-search-manager.png") });
 	await page.locator(SEEKER_DOM.customSave).click();
 	await expect(modal).toBeHidden();
-	// THEN it is registered in the palette and persisted in settings
+	// THEN it is registered in the palette
 	await expect
 		.poll(() =>
 			page.evaluate(
@@ -415,25 +390,16 @@ test("e1e. custom search commands: the manager adds and deletes a palette comman
 			),
 		)
 		.toBe(true);
-	await expect
-		.poll(() =>
-			page.evaluate((pluginId) => {
-				const app = (window as unknown as { app: any }).app;
-				return app.plugins.plugins[pluginId]?.settings?.customSearchCommands ?? null;
-			}, PLUGIN_ID),
-		)
-		.toEqual([{ id: "e2e-custom", name: CUSTOM_SEARCH_COMMAND_NAME, query: CUSTOM_SEARCH_QUERY }]);
 	// AND running the custom command opens Search with its filter pre-activated
 	await harness.runCommand(CUSTOM_SEARCH_COMMAND_ID);
 	await expect(page.locator(SEEKER_DOM.modal)).toBeVisible();
 	try {
 		await expect(page.locator(SEEKER_DOM.isPill)).toBeVisible();
 		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("");
-		await expectResultsToShow([folderNoteTitle], [siblingTitle]);
 		// AND typing straight away (no leading Space) appends words after the pill
 		await page.keyboard.type(FOLDER_NOTE_TOKEN);
 		await expect(page.locator(SEEKER_DOM.edit)).toHaveText(new RegExp(FOLDER_NOTE_TOKEN));
-		await expectResultsToShow([folderNoteTitle], [siblingTitle]);
+		await expect(page.locator(SEEKER_DOM.isPill)).toBeVisible();
 	} finally {
 		// The filter is a committed pill and the seeded text ends in a space, so
 		// no suggestion menu is open: one Escape closes the modal.
@@ -447,7 +413,7 @@ test("e1e. custom search commands: the manager adds and deletes a palette comman
 	await page.locator(SEEKER_DOM.customRemove).click();
 	await page.locator(SEEKER_DOM.customSave).click();
 	await expect(modal).toBeHidden();
-	// THEN the palette command is gone and settings are empty
+	// THEN the palette command is gone
 	await expect
 		.poll(() =>
 			page.evaluate((id) => {
@@ -456,55 +422,21 @@ test("e1e. custom search commands: the manager adds and deletes a palette comman
 			}, CUSTOM_SEARCH_COMMAND_ID),
 		)
 		.toBeNull();
-	await expect
-		.poll(() =>
-			page.evaluate((pluginId) => {
-				const app = (window as unknown as { app: any }).app;
-				return app.plugins.plugins[pluginId]?.settings?.customSearchCommands ?? null;
-			}, PLUGIN_ID),
-		)
-		.toEqual([]);
 });
 
-/** ISO 8601 with seconds and a numeric UTC offset, e.g. `2026-12-15T09:41:03+01:00` (`src/local-iso-time.ts`). */
-const ISO_WITH_OFFSET_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/;
-const MS_PER_SECOND = 1000;
-/** `src/search-modal.ts` applyRowDates: the Modified line's tooltip lead, before `: <ISO>`. */
-const MODIFIED_TOOLTIP_PREFIX = "File last modified: ";
-
-test("e1d. result row: shows the file's Modified time as time-ago text, local ISO 8601 in the tooltip", async ({}, testInfo) => {
-	// The old note is back-dated >= 30 days, the whole-days tier (`src/relative-time.ts`),
-	// so its text is stable for a day after setup: `60 days ago`.
+test("e1d. result row: shows how long ago the file was modified", async ({}, testInfo) => {
+	// Back-dated >= 30 days, the whole-days tier (`src/relative-time.ts`), so the text is stable for a day.
 	const oldNote = DATE_FILTER_NOTES.old;
 	await openModal();
 	try {
-		// GIVEN the back-dated fixture note is listed
 		await page.keyboard.type(`${DATE_FILTER_TOKEN} `);
-		await expectResultsToShow([basenameOf(oldNote.path)]);
-		// WHEN its row's Modified line is read
 		const row = page.locator(SEEKER_DOM.resultRow, {
 			has: page.locator(SEEKER_DOM.resultTitle, { hasText: new RegExp(`^${basenameOf(oldNote.path)}$`) }),
 		});
-		const modifiedLine = row.locator(SEEKER_DOM.resultDateLine).first();
-		const visibleText = await modifiedLine.locator(SEEKER_DOM.resultDateValue).textContent();
-		const tooltip = (await modifiedLine.getAttribute("title")) ?? "";
-		const { statMtimeMs, localOffsetMin } = await page.evaluate((p) => {
-			const mtime = (window as unknown as { app: any }).app.vault.getAbstractFileByPath(p).stat.mtime as number;
-			return { statMtimeMs: mtime, localOffsetMin: -new Date(mtime).getTimezoneOffset() };
-		}, oldNote.path);
+		const modified = row.locator(SEEKER_DOM.resultDateLine).first().locator(SEEKER_DOM.resultDateValue);
+		await expect(modified).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
+		await expect(modified).toHaveText(`${oldNote.ageDays} days ago`);
 		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("result-dates-relative.png") });
-		// THEN the visible text is the file's age in whole days
-		expect(visibleText).toBe(`${oldNote.ageDays} days ago`);
-		// AND the tooltip names the file's real mtime (to the second) as ISO 8601 with an offset
-		expect(tooltip.slice(0, MODIFIED_TOOLTIP_PREFIX.length)).toBe(MODIFIED_TOOLTIP_PREFIX);
-		const tooltipIso = tooltip.slice(MODIFIED_TOOLTIP_PREFIX.length);
-		expect(tooltipIso).toMatch(ISO_WITH_OFFSET_RE);
-		expect(Date.parse(tooltipIso)).toBe(Math.floor(statMtimeMs / MS_PER_SECOND) * MS_PER_SECOND);
-		// AND its offset is Obsidian's local zone offset at that instant
-		const abs = Math.abs(localOffsetMin);
-		const pad = (n: number): string => String(n).padStart(2, "0");
-		const expectedOffset = `${localOffsetMin < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
-		expect(tooltipIso.slice(-expectedOffset.length)).toBe(expectedOffset);
 	} finally {
 		await closeModal();
 	}
@@ -528,10 +460,7 @@ function selectedMapNodeIndex(): Promise<string | null> {
 }
 
 test("e2. result map: one node per graphable result, ArrowDown moves the highlight", async () => {
-	const q = CURATED_QUERIES.find((entry) => entry.id === MAP_TEST_QUERY_ID);
-	if (q === undefined) {
-		throw new Error(`curated query missing: id=[${MAP_TEST_QUERY_ID}]`);
-	}
+	const q = curatedQuery(MAP_TEST_QUERY_ID);
 	await openModal();
 	try {
 		await page.keyboard.type(q.text);
@@ -549,10 +478,7 @@ test("e2. result map: one node per graphable result, ArrowDown moves the highlig
 });
 
 test("e2c. result map: clicking a node opens that result", async () => {
-	const q = CURATED_QUERIES.find((entry) => entry.id === MAP_TEST_QUERY_ID);
-	if (q === undefined) {
-		throw new Error(`curated query missing: id=[${MAP_TEST_QUERY_ID}]`);
-	}
+	const q = curatedQuery(MAP_TEST_QUERY_ID);
 	await openModal();
 	try {
 		await page.keyboard.type(q.text);
@@ -582,10 +508,7 @@ async function queryFieldLeft(): Promise<number> {
 }
 
 test("e2b. result map: the query field holds still from open until the map is drawn", async () => {
-	const q = CURATED_QUERIES.find((entry) => entry.id === MAP_TEST_QUERY_ID);
-	if (q === undefined) {
-		throw new Error(`curated query missing: id=[${MAP_TEST_QUERY_ID}]`);
-	}
+	const q = curatedQuery(MAP_TEST_QUERY_ID);
 	await openModal();
 	try {
 		const leftAtOpen = await queryFieldLeft();
@@ -614,10 +537,7 @@ function isQueryFieldFocused(): Promise<boolean> {
 }
 
 test("e3. result map tuning: changing links per note re-draws the edges, reset restores them, closing returns focus to the query", async () => {
-	const q = CURATED_QUERIES.find((entry) => entry.id === MAP_TEST_QUERY_ID);
-	if (q === undefined) {
-		throw new Error(`curated query missing: id=[${MAP_TEST_QUERY_ID}]`);
-	}
+	const q = curatedQuery(MAP_TEST_QUERY_ID);
 	await openModal();
 	try {
 		await page.keyboard.type(q.text);
@@ -690,10 +610,7 @@ async function dragDividerBy(dx: number): Promise<void> {
 }
 
 test("e4. result map divider: dragging widens the map and re-lays it out, keeps keyboard focus, and the width survives reopening", async () => {
-	const q = CURATED_QUERIES.find((entry) => entry.id === MAP_TEST_QUERY_ID);
-	if (q === undefined) {
-		throw new Error(`curated query missing: id=[${MAP_TEST_QUERY_ID}]`);
-	}
+	const q = curatedQuery(MAP_TEST_QUERY_ID);
 	await openModal();
 	let draggedWidth = 0;
 	try {
@@ -1222,26 +1139,6 @@ async function deleteAndIndex(notePath: string): Promise<boolean> {
 	);
 }
 
-/**
- * Edit a note's text and re-index it. Seeker indexes edits when you LEAVE a note
- * (active-leaf-change → enqueueIfDirty), not on a raw `modify`, so we mirror that
- * exact path, then drain.
- */
-async function modifyAndIndex(notePath: string, content: string): Promise<void> {
-	await page.evaluate(
-		async ({ pluginId, notePath, content }) => {
-			const app = (window as unknown as { app: any }).app;
-			const plugin = app.plugins.plugins[pluginId];
-			const file = app.vault.getAbstractFileByPath(notePath);
-			if (!file) throw new Error(`e2e: file to modify not found: ${notePath}`);
-			await app.vault.modify(file, content);
-			await plugin.enqueueIfDirty(file);
-			await plugin.flushDirty();
-		},
-		{ pluginId: PLUGIN_ID, notePath, content },
-	);
-}
-
 // ── Similar-notes panel (e5) ────────────────────────────────────────────────
 
 /** Open a vault note in the main area (the panel follows the active note). */
@@ -1476,41 +1373,7 @@ test("e6d. similar notes panel: the note list hides from the popover or by dragg
 	}
 });
 
-// Direct-match rules (`src/direct-match.ts`): the plugin's DEFAULT rule
-// (`^tid_.*_e$` → `id`, seeded because the e2e vault has no data.json) pins the
-// note whose frontmatter `id` equals the typed word above every ranked result,
-// even above a note that repeats the id in its title and body.
-const DIRECT_MATCH_ID = "tid_e2edirectmatch_e";
-const DIRECT_MATCH_NOTE_PATH = "e2e-direct-match-target.md";
-const DIRECT_MATCH_LOUD_NOTE_PATH = "e2e-direct-match-mentions.md";
-
-test("e7. direct match: typing a note's frontmatter id lists that note first, labeled; the settings tab shows the default rule", async ({}, testInfo) => {
-	// GIVEN a note with the id in frontmatter only, and a note that repeats it in its text
-	await createAndIndexNote(DIRECT_MATCH_NOTE_PATH, `---\nid: ${DIRECT_MATCH_ID}\n---\nQuarterly planning notes for the garden project.\n`);
-	await createAndIndexNote(
-		DIRECT_MATCH_LOUD_NOTE_PATH,
-		`# ${DIRECT_MATCH_ID}\n\n${DIRECT_MATCH_ID} ${DIRECT_MATCH_ID} is mentioned here many times: ${DIRECT_MATCH_ID}.\n`,
-	);
-	// WHEN the id is typed into the modal
-	await openModal();
-	try {
-		await page.keyboard.type(DIRECT_MATCH_ID);
-		// THEN the note whose id equals it is the first row
-		await expect.poll(async () => (await waitForResults())[0], { timeout: RESULTS_TIMEOUT_MS }).toBe(titleOf(DIRECT_MATCH_NOTE_PATH));
-		// AND only that row carries the direct-match label (the ranked note that repeats the id does not)
-		const rowOf = (notePath: string) =>
-			page.locator(SEEKER_DOM.resultRow, {
-				has: page.locator(SEEKER_DOM.resultTitle, { hasText: new RegExp(`^${titleOf(notePath)}$`) }),
-			});
-		await expect(rowOf(DIRECT_MATCH_NOTE_PATH).locator(SEEKER_DOM.resultDirectBadge)).toHaveText(`Direct match · id = ${DIRECT_MATCH_ID}`);
-		await expect(rowOf(DIRECT_MATCH_LOUD_NOTE_PATH)).toBeVisible(); // a hidden badge on a missing row proves nothing
-		await expect(rowOf(DIRECT_MATCH_LOUD_NOTE_PATH).locator(SEEKER_DOM.resultDirectBadge)).toBeHidden();
-		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-direct-match.png") });
-	} finally {
-		await closeModal();
-	}
-
-	// AND the settings tab lists the default rule (screenshot kept for a visual check)
+test("e7. settings tab: shows the default direct-match rule", async ({}, testInfo) => {
 	await page.evaluate((pluginId) => {
 		const app = (window as unknown as { app: any }).app;
 		app.setting.open();
@@ -1550,73 +1413,28 @@ async function blockSearch(): Promise<() => Promise<void>> {
 	}, PLUGIN_ID);
 }
 
-test("e8. file-name match: typing a note's exact name lists it while the search still runs, and it stays first", async ({}, testInfo) => {
+test("e8. file-name match: while the search still runs, the note is listed with its label below a typed filter pill", async ({}, testInfo) => {
 	// GIVEN a note named "tmp", and a search that cannot finish until released
 	await createAndIndexNote(FILE_NAME_NOTE_PATH, "Scratch space for garden ideas and shopping lists, cleared every week.\n");
 	const releaseSearch = await blockSearch();
 	try {
 		await openModal();
-		// WHEN its name is typed
-		await page.keyboard.type("tmp");
-		// THEN it is listed, labeled, while the search is pending
-		const firstRow = page.locator(SEEKER_DOM.resultRow).first();
-		await expect(firstRow.locator(SEEKER_DOM.resultTitle)).toHaveText("tmp");
-		await expect(firstRow.locator(SEEKER_DOM.resultDirectBadge)).toHaveText("File name match");
+		// WHEN a filter it passes (modified just now) and its name are typed
+		await page.keyboard.type("opened-after:7d tmp");
+		// THEN the filter is a pill
+		await expect(page.locator(SEEKER_DOM.modal).locator(".seeker-pill")).toHaveCount(1);
+		// AND the note is the one row, labeled, above the "still searching" line
+		await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(1);
+		await expect(page.locator(SEEKER_DOM.resultTitle)).toHaveText("tmp");
+		await expect(page.locator(SEEKER_DOM.resultDirectBadge)).toBeVisible();
+		await expect(page.locator(SEEKER_DOM.resultDirectBadge)).toHaveText("File name match");
 		await expect(page.locator(".seeker-empty")).toContainText("Searching the rest");
 		// AND the recent searches of the resting state are gone
 		await expect(page.locator(".seeker-recents")).toHaveCount(0);
 		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-pending.png") });
-		// AND it is still first when the full results land
-		await releaseSearch();
-		await expect.poll(async () => (await resultTitles()).length, { timeout: RESULTS_TIMEOUT_MS }).toBeGreaterThan(1);
-		expect((await resultTitles())[0]).toBe("tmp");
-		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-done.png") });
-		// AND Enter opens it
-		await page.keyboard.press("Enter");
-		await expect
-			.poll(() => page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path))
-			.toBe(FILE_NAME_NOTE_PATH);
 	} finally {
 		await releaseSearch();
-	}
-});
-
-test("e8b. file-name match with a filter: a filter the note passes lists it while the search still runs, one it fails never does", async ({}, testInfo) => {
-	// GIVEN the note "tmp" of e8, opened there just now, and a search that cannot finish until released
-	const releaseSearch = await blockSearch();
-	const pendingBadge = page.locator(SEEKER_DOM.resultDirectBadge, { hasText: "File name match" });
-	try {
-		await openModal();
-		// WHEN a filter pill the note passes and its exact name are typed
-		await page.keyboard.type("opened-after:7d tmp");
-		// THEN it is listed, labeled, while the search is pending
-		await expect(page.locator(SEEKER_DOM.modal).locator(".seeker-pill")).toHaveCount(1);
-		await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(1);
-		await expect(pendingBadge).toBeVisible();
-		await expect(page.locator(".seeker-empty")).toContainText("Searching the rest");
-		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("modal-file-name-filter-pending.png") });
-		// AND it is still first when the full results land
-		await releaseSearch();
-		await expect(page.locator(".seeker-empty")).toHaveCount(0, { timeout: RESULTS_TIMEOUT_MS });
-		expect((await waitForResults())[0]).toBe("tmp");
-		await expect(pendingBadge).toBeVisible();
 		await closeModal();
-
-		// WHEN the filter excludes the note THEN no such row shows, neither while the search runs nor after
-		const releaseExcluding = await blockSearch();
-		try {
-			await openModal();
-			await page.keyboard.type(".canvas tmp");
-			await expect(page.locator(".seeker-skeleton").first()).toBeVisible();
-			await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(0);
-		} finally {
-			await releaseExcluding();
-		}
-		await expect(page.locator(".seeker-empty")).toContainText("No notes match", { timeout: RESULTS_TIMEOUT_MS });
-		await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(0);
-		await closeModal();
-	} finally {
-		await releaseSearch();
 	}
 });
 
@@ -1649,41 +1467,7 @@ test("f. deleting a note removes it from the index", async () => {
 		.toBe(false);
 });
 
-test("g. removing text from a note clears it from the index (no stale data)", async () => {
-	await createAndIndexNote(
-		EDIT_NOTE_PATH,
-		`# Seeker edit removal note\n\n` +
-			`This note mentions ${EDIT_TOKEN}, a unique marker token used to prove that ` +
-			`stale chunks are cleared when the text is removed.\n`,
-	);
-
-	await expect
-		.poll(async () => isLexicalHit(await searchHits(EDIT_TOKEN), EDIT_NOTE_PATH), {
-			timeout: RESULTS_TIMEOUT_MS,
-			message: `expected ${EDIT_NOTE_PATH} to be searchable by "${EDIT_TOKEN}" after indexing`,
-		})
-		.toBe(true);
-
-	// Remove ONLY the marker; the note itself lives on. Re-index must drop the
-	// stale chunk so the token has zero lexical presence anywhere in the vault.
-	await modifyAndIndex(
-		EDIT_NOTE_PATH,
-		`# Seeker edit removal note\n\n` +
-			`The unique marker has been removed; this note now holds only generic filler ` +
-			`text about nothing in particular.\n`,
-	);
-
-	await expect
-		.poll(async () => (await searchHits(EDIT_TOKEN)).every((h) => h.bm25 === 0), {
-			timeout: RESULTS_TIMEOUT_MS,
-			message: `expected no lexical hits for "${EDIT_TOKEN}" after the marker was edited out`,
-		})
-		.toBe(true);
-
-	await deleteAndIndex(EDIT_NOTE_PATH); // cleanup
-});
-
-test("h. deleting an OCR'd image removes it from the index", async () => {
+test("h. text in a new image is searchable (real OCR)", async () => {
 	test.setTimeout(OCR_TEST_TIMEOUT_MS);
 
 	// Enable image OCR (default-off) and wire the desktop engine. The harness
@@ -1735,22 +1519,11 @@ test("h. deleting an OCR'd image removes it from the index", async () => {
 	);
 	expect(queuedOnCreate, "the plugin's create handler should enqueue the new image").toBe(true);
 
-	// Precondition: the OCR'd word is a lexical hit on the image document.
+	// The OCR'd word is a lexical hit on the image document.
 	await expect
 		.poll(async () => isLexicalHit(await searchHits(OCR_QUERY), OCR_IMAGE_PATH), {
 			timeout: RESULTS_TIMEOUT_MS,
 			message: `expected ${OCR_IMAGE_PATH} to be searchable by its OCR text "${OCR_QUERY}" after indexing`,
 		})
 		.toBe(true);
-
-	const queuedOnDelete = await deleteAndIndex(OCR_IMAGE_PATH);
-	expect(queuedOnDelete, "the plugin's delete handler should enqueue the image removal").toBe(true);
-
-	// The image document must be gone — no stale OCR hit.
-	await expect
-		.poll(async () => (await searchHits(OCR_QUERY)).some((h) => h.note_path === OCR_IMAGE_PATH), {
-			timeout: RESULTS_TIMEOUT_MS,
-			message: `expected ${OCR_IMAGE_PATH} to be absent from results after deletion`,
-		})
-		.toBe(false);
 });

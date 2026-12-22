@@ -244,6 +244,7 @@ describe('GIVEN a note named "tmp" and an index in memory WHEN the query also ha
         ['another tag', 'tmp #other'],
         ['another folder', 'tmp archive/'],
         ['another path', 'tmp path:"archive/*"'],
+        ['another file type', '.canvas tmp'],
         ['one of two filters', 'tmp #action archive/'],
     ])('AND it fails (%s) THEN it is neither listed early nor in the results', async (_name, query) => {
         const { results } = await s.orch.search(query);
