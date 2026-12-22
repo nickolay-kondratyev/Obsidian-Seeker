@@ -1581,28 +1581,6 @@ test("e8. file-name match: typing a note's exact name lists it while the search 
 	}
 });
 
-test("e8a. file-name match: pasting a note's absolute path lists it while the search still runs", async () => {
-	// GIVEN the note "tmp" of e8, and a search that cannot finish until released
-	const absolutePath = await page.evaluate(
-		(notePath) => (window as unknown as { app: any }).app.vault.adapter.getFullPath(notePath) as string,
-		FILE_NAME_NOTE_PATH,
-	);
-	const releaseSearch = await blockSearch();
-	try {
-		await openModal();
-		// WHEN its absolute path is pasted
-		await page.keyboard.insertText(absolutePath);
-		// THEN it is listed and labeled while the search is pending
-		const firstRow = page.locator(SEEKER_DOM.resultRow).first();
-		await expect(firstRow.locator(SEEKER_DOM.resultTitle)).toHaveText("tmp");
-		await expect(firstRow.locator(SEEKER_DOM.resultDirectBadge)).toHaveText("File name match");
-		await releaseSearch();
-		await closeModal();
-	} finally {
-		await releaseSearch();
-	}
-});
-
 test("e8b. file-name match with a filter: a filter the note passes lists it while the search still runs, one it fails never does", async ({}, testInfo) => {
 	// GIVEN the note "tmp" of e8, opened there just now, and a search that cannot finish until released
 	const releaseSearch = await blockSearch();

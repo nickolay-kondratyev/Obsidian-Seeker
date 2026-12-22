@@ -15,7 +15,11 @@ On-device hybrid (dense semantic + BM25 lexical) vault search. Fork of Obsidian-
 
 ## Workflow
 - Make every change in a git worktree on a new branch under `.worktree/`, never in the root checkout: the repo root is the live plugin folder of a dev Obsidian vault, which loads the root `main.js`.
-- When done, from the root checkout: merge into `main`, run `npm run build` (root `main.js` must match `main`), then `./rev-tag.sh` (default `patch`), so each change ships under its own version.
+- When the relevant tests pass, land the change yourself, without asking: run `scripts/land.sh [patch|minor|major]` from the worktree. It re-runs typecheck and tests, merges into `main`, builds the root `main.js` and tags the version. The change is not done before that.
+
+## Tests
+- Every user-visible behavior gets a focused BDD integration test on the scenario harness (`src/test-harness/CLAUDE.md`), in `npm run test`.
+- Obsidian E2E (`e2e/search.e2e.ts`) is a sanity check only for what needs the real app: rendering, layout, focus, pointer input, Obsidian wiring. Filter, ranking and index logic belongs in integration tests.
 
 ## Layout
 - `src/` — all plugin code, flat module layout with colocated `*.test.ts`. See `src/CLAUDE.md` for architecture and conventions.
