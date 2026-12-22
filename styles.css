@@ -1612,6 +1612,9 @@
     flex: 0 0 auto;
     display: inline-block;
 }
+.seeker-settings .seeker-dot-before-text {
+    margin-right: 6px;
+}
 .seeker-settings .seeker-dot-good {
     background: var(--color-green);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-green) 22%, transparent);

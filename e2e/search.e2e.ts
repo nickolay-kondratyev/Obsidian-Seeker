@@ -735,6 +735,8 @@ const MIN_VISIBLE_WIDTH_PX = 200;
 const MIN_SEARCH_WINDOW_WIDTH_PX = 400;
 /** Larger than the harness window: a drag this long hits every limit. */
 const FAR_PX = 3000;
+/** A footer height well above its natural one. */
+const GROWN_FOOT_HEIGHT_PX = 100;
 /** A menu lower than this shows too few suggestions to be usable. */
 const MIN_USABLE_MENU_PX = 120;
 
@@ -1121,11 +1123,11 @@ test("w9. search window: in a popout it moves too, and a fixed part that grows s
 		// WHEN it has its smallest height and the footer grows
 		await drag(`${SEEKER_DOM.windowHandle}.is-bottom`, 0, -FAR_PX);
 		const smallest = (await modal.boundingBox())!.height;
-		const added = await popout.locator(SEEKER_DOM.foot).evaluate((el: HTMLElement) => {
+		const added = await popout.locator(SEEKER_DOM.foot).evaluate((el: HTMLElement, grownPx) => {
 			const height = el.offsetHeight;
-			el.style.height = "100px";
+			el.setCssProps({ height: `${grownPx}px` });
 			return el.offsetHeight - height;
-		});
+		}, GROWN_FOOT_HEIGHT_PX);
 		// THEN the window grows with it (the popout's own ResizeObserver fires)
 		await expect.poll(async () => (await modal.boundingBox())!.height).toBe(smallest + added);
 		await popout.keyboard.press("Escape");

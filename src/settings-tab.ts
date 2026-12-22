@@ -1103,8 +1103,7 @@ export class SeekerSettingTab extends PluginSettingTab {
 
         const downloaded = ms?.downloaded ?? false;
         const desc = row.descEl;
-        const dot = desc.createSpan({ cls: `seeker-dot seeker-dot-${downloaded ? 'good' : 'mid'}` });
-        dot.setCssStyles({ marginRight: '6px' });
+        desc.createSpan({ cls: `seeker-dot seeker-dot-before-text seeker-dot-${downloaded ? 'good' : 'mid'}` });
         if (downloaded) {
             // Model on-disk size (Cache API bytes), relocated here from the index status card.
             // null on platforms that don't expose the usageDetails split (e.g. iOS) — omit it
@@ -1356,10 +1355,10 @@ export class SeekerSettingTab extends PluginSettingTab {
             const line = adv.createDiv({ cls: 'seeker-hint' });
             if (this.advLive) this.advLive.validationLine = line;
             if (v.ok) {
-                line.createSpan({ cls: 'seeker-dot seeker-dot-good' }).setCssStyles({ marginRight: '6px' });
+                line.createSpan({ cls: 'seeker-dot seeker-dot-before-text seeker-dot-good' });
                 line.createSpan({ text: `${v.dim}-dim · ${v.dtype} · ${DEVICE_LABEL[v.device]} · pinned to ${v.revision.slice(0, 7)}` });
             } else {
-                line.createSpan({ cls: 'seeker-dot seeker-dot-bad' }).setCssStyles({ marginRight: '6px' });
+                line.createSpan({ cls: 'seeker-dot seeker-dot-before-text seeker-dot-bad' });
                 line.createSpan({ text: v.error });
             }
         }
