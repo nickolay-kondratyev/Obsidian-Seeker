@@ -484,7 +484,16 @@
     word-break: break-word;
 }
 
-.seeker-ghost {
+/* Fill the line, so a mouse drag that starts in the empty space after the text
+   selects it. Not while empty: the synthetic caret must follow inline. */
+.seeker-q:not(.is-empty-edit) .seeker-edit {
+    display: block;
+    min-height: 24px;
+}
+
+/* The ghost completion, right after the text. */
+.seeker-edit[data-ghost]::after {
+    content: attr(data-ghost);
     color: var(--text-faint);
     pointer-events: none;
     white-space: pre;

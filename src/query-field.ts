@@ -730,7 +730,6 @@ export class PillQueryField {
     private magEl: HTMLElement;
     private fieldEl: HTMLElement;
     private editEl: HTMLElement;
-    private ghostEl: HTMLElement;
     private caretEl: HTMLElement;
     private placeholderEl: HTMLElement;
     private suggEl: HTMLElement;
@@ -764,7 +763,7 @@ export class PillQueryField {
 
         this.fieldEl = this.rootEl.createDiv({ cls: 'seeker-field' });
 
-        // editwrap holds the contenteditable + the trailing ghost + the
+        // editwrap holds the contenteditable (it draws the trailing ghost) + the
         // placeholder overlay. Pills are inserted BEFORE it so they wrap inline
         // ahead of the editable.
         const editWrap = this.fieldEl.createSpan({ cls: 'seeker-editwrap' });
@@ -775,7 +774,6 @@ export class PillQueryField {
         // default ↵). Pressing it follows the iOS search-as-you-type convention:
         // dismiss the keyboard to browse the live results — see the Enter handler.
         this.editEl.setAttribute('enterkeyhint', 'search');
-        this.ghostEl = editWrap.createSpan({ cls: 'seeker-ghost' });
         // Synthetic caret. An empty inline contenteditable collapses to 0×0, and
         // iOS WKWebView paints no native caret into a zero-area box — so a focused
         // but empty field (e.g. right after a pill) gives no cursor and no focus
@@ -820,31 +818,12 @@ export class PillQueryField {
             const t = e.target as HTMLElement;
             if (t === this.editEl || this.editEl.contains(t)) return;
             if (t.closest('.seeker-pill') || t.closest('.seeker-sugg')) return;
-            // Inside the editable's wrapper but not on the text itself — the empty
-            // space past a short query (.seeker-edit is inline, so it's only as wide
-            // as the text; the rest of the line is .seeker-editwrap, which fills the
-            // row via `flex: 1` but is NOT editable). There's no editable text node
-            // under the pointer here, so the browser places NO native caret on its
-            // own. Worse, if we let the native mousedown proceed it anchors the
-            // selection in the non-editable wrapper, which then CLOBBERS any caret
-            // we set — the field ends up focused but caretless (it looks dead and
-            // won't take typing, the .seeker-editwrap dead-click bug). So preventDefault
-            // to stop that native anchoring, then focus + drop the caret at the
-            // query's end ourselves — the natural landing spot for a click past the
-            // text, and with nothing under the pointer there's nothing else it could
-            // mean. (This is the same treatment as the chrome branch below; an
-            // earlier version skipped preventDefault here to preserve a click-drag
-            // back into the text, but that's exactly what left a plain click in this
-            // region with no visible caret — the reported bug.)
-            if (t.closest('.seeker-editwrap')) {
-                e.preventDefault();
-                this.editEl.focus();
-                caretToEnd(this.editEl);
-                return;
-            }
-            // Genuine chrome outside the field (the magnifier, the row's padding):
-            // no text to select, so keep the focus-and-caret-to-end affordance —
-            // preventDefault stops the click from blurring the editable.
+            // Nothing editable under the pointer: the glyph, the row's padding, or the
+            // empty field (with text, CSS makes .seeker-edit fill its line, so a press
+            // past the text is native and can start a drag selection). preventDefault,
+            // because the native press would blur the editable or anchor the selection
+            // in the non-editable wrapper, which clobbers our caret and leaves the
+            // field dead.
             e.preventDefault();
             this.editEl.focus();
             caretToEnd(this.editEl);
@@ -1305,8 +1284,10 @@ export class PillQueryField {
     }
 
     private renderGhost(): void {
-        this.ghostEl.setText(this.ghost);
-        this.ghostEl.toggle(this.ghost.length > 0);
+        // Drawn by CSS as the editable's ::after: it follows the text without being
+        // part of it, and leaves the whole line editable for a mouse drag.
+        if (this.ghost) this.editEl.dataset.ghost = this.ghost;
+        else delete this.editEl.dataset.ghost;
         // The synthetic caret only stands in when the editable has no text AND no
         // ghost preview — the one case the native caret can't render. Every text/
         // ghost mutation funnels through here (refresh, commit, backspace-remove,

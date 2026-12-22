@@ -33,6 +33,8 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **a.** `seeker:search` opens the modal with the query field focused.
 - **a2.** Clicking the left-ribbon button (binoculars icon) opens the same modal.
 - **b.** Fresh vault, no typing: the "Your vault isn’t indexed yet" onboarding shows.
+- **b2.** A mouse drag selects the query text, whether it starts on the text or in the empty
+  space after it (also while a grey completion shows); a plain click there still types at the end.
 - **c.** `runFullReindex({ skipConfirm: true })` completes and its last progress
   message reports every vault note indexed — the corpus (150) plus the two dated
   fixture notes (e1b) and the two folder-note fixtures (e1c) — with a non-zero chunk count.

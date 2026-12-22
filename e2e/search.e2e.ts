@@ -225,6 +225,49 @@ test("b. unindexed vault shows the onboarding panel without typing", async () =>
 	await closeModal();
 });
 
+/** Drags inside the query field and returns the text selected in it. `fromX` / `toX`: page x of the press and the release. */
+async function dragInQueryField(fromX: number, toX: number): Promise<string> {
+	const box = await page.locator(SEEKER_DOM.edit).boundingBox();
+	if (box === null) throw new Error("query field has no layout box");
+	const y = box.y + box.height / 2;
+	await page.mouse.move(fromX, y);
+	await page.mouse.down();
+	await page.mouse.move(toX, y, { steps: DRAG_STEPS });
+	await page.mouse.up();
+	return page.evaluate(() => window.getSelection()?.toString() ?? "");
+}
+
+/** Page x of the typed text's left and right edge (the editable itself can be wider than its text). */
+function queryTextEdges(): Promise<{ left: number; right: number }> {
+	return page.locator(SEEKER_DOM.edit).evaluate((el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const { left, right } = range.getBoundingClientRect();
+		return { left, right };
+	});
+}
+
+test("b2. query text: a mouse drag selects it, from on the text and from the empty space after it", async ({}, testInfo) => {
+	const PAST_TEXT_PX = 80;
+	// ".ca" starts a file type, so a grey completion ("nvas") follows the text.
+	for (const { query, ghost } of [{ query: "alpha bravo", ghost: null }, { query: "alpha bravo .ca", ghost: "nvas" }]) {
+		await openModal();
+		await page.keyboard.type(query);
+		expect(await page.locator(SEEKER_DOM.edit).getAttribute("data-ghost")).toBe(ghost);
+		const { left, right } = await queryTextEdges();
+		expect.soft(await dragInQueryField(right + PAST_TEXT_PX, left + 1), `[${query}] from past the text`).toBe(query);
+		await page.screenshot({ path: testInfo.outputPath(`selected-${ghost}.png`) });
+		expect.soft(await dragInQueryField(left + 1, right - 1), `[${query}] on the text`).toBe(query);
+		// A plain click past the text still puts a working caret at the end.
+		await page.mouse.click(right + PAST_TEXT_PX, (await page.locator(SEEKER_DOM.edit).boundingBox())!.y + 8);
+		await page.keyboard.type("x");
+		await expect.soft(page.locator(SEEKER_DOM.edit)).toHaveText(`${query}x`);
+		await page.locator(SEEKER_DOM.edit).press("ControlOrMeta+a");
+		await page.keyboard.press("Delete");
+		await closeModal();
+	}
+});
+
 test("c. full reindex indexes the whole corpus", async () => {
 	test.setTimeout(REINDEX_TEST_TIMEOUT_MS);
 	const outcome = await page.evaluate(async (pluginId) => {
