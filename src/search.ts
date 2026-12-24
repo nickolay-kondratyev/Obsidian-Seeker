@@ -49,7 +49,7 @@ import { sourceRowsOf, scannedSourceRows, similarityQueries, rankSimilarNotes, t
 import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
-import { parseQuery, compileMatcher, filtersNeedNoIndex, excludedNotePaths, openedAfterActivityMs } from './query-parser';
+import { parseQuery, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey } from './direct-match';
 import { filesNamed, leadingFileNameMatches } from './file-name-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
@@ -268,7 +268,7 @@ type FileContent =
     | { kind: 'unknown'; contentHash: string };
 
 // Any metadata filter that narrows the note set for scoped tag suggestions?
-// `-term` alone does not count: it is body-level and deliberately ignored here.
+// `-term` and `filter:word` alone do not count: they are body-level and deliberately ignored here.
 function hasScopingFilters(f: QueryFilters): boolean {
     return !!(f.tags?.length || f.frontmatter || f.includePaths?.length ||
         f.includeFolders?.length || f.numeric?.length || f.dateAfter || f.dateBefore ||
@@ -4074,26 +4074,26 @@ export class SearchOrchestrator {
         // (the byte-identical no-filter fast path).
         let mask = buildSelectionMask(frame.orderedChunks, frame.validRows, frame.tombstoneCount, matcher);
 
-        // Note-level negation (`-term`). compileMatcher is metadata-only and a
-        // per-chunk predicate, so it can't express "drop the whole note if any
-        // chunk contains X" — we resolve that here over the full corpus and AND
-        // it into the same selection mask. Obsidian's `-` is file-level, so we
-        // exclude every chunk of a matched note, not just the matching chunk.
-        // Folded into `mask`, it costs nothing downstream and covers every
+        // Note-level text filters (`-term`, `filter:word`). compileMatcher is
+        // metadata-only and a per-chunk predicate, so it can't express "judge the
+        // whole note by the text of all its chunks" — we resolve that here over the
+        // full corpus and AND it into the same selection mask, for every chunk of a
+        // note. Folded into `mask`, it costs nothing downstream and covers every
         // consumer (ranked path, filter-only browse, direct-match pins).
-        if (filters?.exclude && filters.exclude.length > 0) {
-            // Negation matches on body text, but the frame is metadata-only — so
-            // fetch the corpus bodies on demand. Paid ONLY on a `-term` query.
+        if (filters && filtersNeedNoteText(filters)) {
+            // The frame is metadata-only, so fetch the corpus bodies on demand.
+            // Paid ONLY on a query with such a filter.
             const bodyMap = await this.store.getBodiesMap(frame.orderedIds);
-            const excludedNotes = excludedNotePaths(frame.orderedChunks, filters.exclude, id => bodyMap.get(id));
-            if (excludedNotes.size > 0) {
-                if (!mask) mask = new Array<boolean>(frame.orderedChunks.length).fill(true);
-                for (let i = 0; i < frame.orderedChunks.length; i++) {
-                    if (mask[i] && excludedNotes.has(frame.orderedChunks[i].note_path ?? '')) {
-                        mask[i] = false;
-                    }
-                }
-            }
+            const getBody = (id: string): string | undefined => bodyMap.get(id);
+            // Live rows only: a tombstoned row still carries its old title and headings.
+            const liveChunks = frame.orderedChunks.filter((_, i) => frame.validRows[i]);
+            const excluded = excludedNotePaths(liveChunks, filters.exclude ?? [], getBody);
+            const required = filters.requiredPhrases
+                ? notePathsWithAllPhrases(liveChunks, filters.requiredPhrases, getBody) : null;
+            mask = frame.orderedChunks.map((c, i) => {
+                const path = c.note_path ?? '';
+                return (!mask || mask[i]) && !excluded.has(path) && (!required || required.has(path));
+            });
         }
         return mask;
     }
@@ -4134,7 +4134,7 @@ export class SearchOrchestrator {
     // adds them when the delta is done. Files deleted since are dropped here.
     private instantTagResults(filters: QueryFilters, filterCtx: FilterContext, topK: number): ScoredChunk[] | null {
         const frame = this.frameCache;
-        if (!frame || (filters.exclude?.length ?? 0) > 0) return null;
+        if (!frame || filtersNeedNoteText(filters)) return null;
         const mask = buildSelectionMask(frame.orderedChunks, frame.validRows, frame.tombstoneCount, compileMatcher(filters, filterCtx));
         const matched = frame.orderedChunks.filter((c, i) => (!mask || mask[i]) && this.liveModifiedMs(c.note_path) !== undefined);
         return this.browseRows(matched, filters, filterCtx, topK);
@@ -4144,7 +4144,7 @@ export class SearchOrchestrator {
     // what can be listed NOW. Synchronous, no model and no I/O, so the modal calls it
     // (through instantResults) on every keystroke. [] = no such file. null = files have
     // that name, but the query's filters cannot be judged now (they need the index and it is not
-    // resident or is changing, the opens may be unread, or `-term` needs note bodies): show nothing and use judgedFileNameMatches.
+    // resident or is changing, the opens may be unread, or `-term` / `filter:word` needs note bodies): show nothing and use judgedFileNameMatches.
     fileNameMatches(query: string): ScoredChunk[] | null {
         const { files, filters, filterCtx } = this.fileNameCandidates(query);
         if (files.length === 0 || !filters) return fileNameResults(files);
@@ -4155,14 +4155,14 @@ export class SearchOrchestrator {
             const mayPassLater = filters.openedAfter !== null && !frame && passing.length < files.length;
             return mayPassLater ? null : fileNameResults(passing);
         }
-        if (!frame || (filters.exclude?.length ?? 0) > 0) return null;
+        if (!frame || filtersNeedNoteText(filters)) return null;
         const rows = selectionRowsOf(frame, files);
         const mask = buildSelectionMask(rows.orderedChunks, rows.validRows, rows.tombstoneCount, compileMatcher(filters, filterCtx));
         return fileNameResults(filesWithSelectedRow(files, rows, mask));
     }
 
     // The same rows, judged by EVERY filter of the query: waits for the frame and the
-    // open history, and reads the bodies `-term` needs (of the same-named files only).
+    // open history, and reads the bodies `-term` / `filter:word` needs (of the same-named files only).
     // search() pins these, so whatever fileNameMatches listed early keeps its place.
     async judgedFileNameMatches(query: string): Promise<ScoredChunk[]> {
         const { files, filters, filterCtx } = this.fileNameCandidates(query);

@@ -107,6 +107,11 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   it, and a double-click resets the default split.
 - **e7.** The settings tab shows the default direct-match rule row (after the stats-driven
   re-render) and saves `settings-direct-matches.png` for a visual check.
+- **e1f.** Word filter: `f:` turns into a pill that holds the caret; Space leaves it, ← from the
+  text start or a click edits it in place, Escape ends the edit only, Backspace removes it when empty.
+- **e1g.** A click on another word-filter pill moves the edit there; a click on the edited pill's label keeps it.
+- **e1h.** A Space that arrives only as an input event (Android keyboards) leaves the pill too.
+- **e1i.** A long phrase in the pill wraps; the search window does not scroll sideways.
 - **e8.** File-name match while the search is blocked: typing `opened-after:7d tmp` shows one
   filter pill, the note with its "File name match" badge, the "Searching the rest…" line,
   and no recent searches.
@@ -135,7 +140,7 @@ note" signal):
 | Ranking of all curated queries | `e2e/retrieval.e2e.test.ts` (`npm run test:e2e:retrieval`) |
 | Date presets and `after:` / `before:` results | `src/query-field.test.ts`, `src/date-filter.test.ts` |
 | `opened-after:` results | `src/opened-filter.test.ts` |
-| Folder notes, properties, file type, folder words and aliases, `-term` | `src/inline-filters-search.test.ts` |
+| Folder notes, properties, file type, folder words and aliases, `-term`, `filter:word` | `src/inline-filters-search.test.ts` |
 | Saving, renaming and deleting custom commands | `src/custom-search-commands-wiring.test.ts` |
 | Badge, date and "no match" text; loading placeholders | `src/search-result-row.test.ts` |
 | Direct matches | `src/direct-match-search.test.ts` |

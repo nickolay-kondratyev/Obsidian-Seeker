@@ -5,8 +5,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { propPillNumericError, datePillValue, datePresets, relativeSpanHint, matchingOps, operatorHint, openedAfterPresets, serializePill, pendingCommit, canCommit, pillValueFor, queryDraftFromString, isValueSuggestions, withPill, type PillToken } from './query-field';
-import { parseQuery } from './query-parser';
-import { applyFilterMenuPick, deriveSuggestions, filterMenuRows, menuOwnsKeys, textWithoutCommittedPartial, toggleFilterMenu, type DeriveContext, type FilterMenuRow, type QueryDraft, type SuggestState } from './query-field';
+import { parseQuery, phraseForMatch } from './query-parser';
+import { textBeforeWordFilterStart, applyFilterMenuPick, deriveSuggestions, filterMenuRows, menuOwnsKeys, textWithoutCommittedPartial, toggleFilterMenu, type DeriveContext, type FilterMenuRow, type QueryDraft, type SuggestState } from './query-field';
 import { SuggestEngine } from './suggest';
 import type { FilterContext, SeekerSettings } from './types';
 
@@ -391,21 +391,49 @@ function filterMenuSuggester(): SuggestEngine {
     return new SuggestEngine().build(app, { honorIgnoredFolders: false } as unknown as SeekerSettings);
 }
 
+describe('filter: pills', () => {
+    it.each([
+        ['filter:budget', 'budget'],
+        ['f:Budget', 'Budget'],
+        ['f:"two words"', 'two words'],
+    ])('GIVEN %s seeded THEN it is a filter pill', (raw, value) => {
+        expect(queryDraftFromString(`notes ${raw}`, NOW_MS)).toEqual({ text: 'notes', tokens: [{ op: 'filter', value, key: undefined }] });
+    });
+
+    it.each(['f:"two', 'f:++', 'F:\\Vault\\a.md', 'f:'])('GIVEN %s THEN it stays text', raw => {
+        expect(queryDraftFromString(raw, NOW_MS)).toEqual({ text: raw, tokens: [] });
+    });
+
+    it.each(['budget', 'two words', 'two -words', '-draft', 'say "hi"', 'say "-hi"'])('GIVEN a pill holding %s THEN its query token parses to that phrase and nothing else', value => {
+        const { cleanedQuery, filters } = parseQuery(serializePill({ op: 'filter', value }));
+        expect([cleanedQuery, filters!.requiredPhrases, filters!.exclude]).toEqual(['', [phraseForMatch(value)], null]);
+    });
+
+    it.each([
+        ['f:', ''],
+        ['notes filter:', 'notes '],
+        ['half:', null],
+        ['f:x', null],
+    ])('GIVEN %s before the caret THEN the text kept beside a new pill is %s', (typed, kept) => {
+        expect(textBeforeWordFilterStart(typed)).toBe(kept);
+    });
+});
+
 describe('filter menu — rows offered', () => {
     it('lists the filters in order, plain-language label first', () => {
         expect(filterMenuRows('created').map(r => r.label)).toEqual([
-            'Tag', 'Folder', 'Property', 'Created on/after', 'Created on/before', 'Opened on/after', 'Folder notes only',
+            'Tag', 'Folder', 'Contains word', 'Property', 'Created on/after', 'Created on/before', 'Opened on/after', 'Folder notes only',
         ]);
     });
 
     it('shows the syntax each row stands for', () => {
         expect(filterMenuRows('created').map(r => r.syntax)).toEqual([
-            'tag:', 'path:', '[key:value]', 'after:', 'before:', 'opened-after:', 'is:folder-note',
+            'tag:', 'path:', 'filter:', '[key:value]', 'after:', 'before:', 'opened-after:', 'is:folder-note',
         ]);
     });
 
     it('labels the date rows with the vault\'s own date field', () => {
-        expect(filterMenuRows('modified')[3].label).toBe('Modified on/after');
+        expect(filterMenuRows('modified').map(r => r.label)).toContain('Modified on/after');
     });
 });
 

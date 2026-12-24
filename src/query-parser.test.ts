@@ -8,7 +8,7 @@
 // Seek-specific (the predecessor tests its filter application separately).
 
 import { describe, it, expect } from 'vitest';
-import { parseQuery, compileMatcher, matchesFilters, excludedNotePaths, folderScopeQuery, resolveRelativeDate, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
+import { parseQuery, compileMatcher, matchesFilters, excludedNotePaths, notePathsWithAllPhrases, folderScopeQuery, resolveRelativeDate, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
 import type { Chunk, ChunkMetadata, QueryFilters, FilterContext } from './types';
 import type { FolderAlias } from './folder-filter';
 
@@ -68,6 +68,7 @@ function filters(over: Partial<QueryFilters>): QueryFilters {
         fileTypes: null,
         numericTypeMismatch: null,
         exclude: null,
+        requiredPhrases: null,
         ...over,
     };
 }
@@ -463,6 +464,43 @@ describe('parseQuery / negation (-term)', () => {
     it('negation shares the pipeline diacritic fold (-café → cafe)', () => {
         const { filters } = parseQuery('x -café');
         expect(filters!.exclude).toEqual(['cafe']);
+    });
+});
+
+describe('parseQuery / filter:word', () => {
+    it.each(['filter:Budget', 'Filter:budget', 'f:budget', 'F:BUDGET'])('%s requires the word, case-insensitively, and leaves the text', token => {
+        const { cleanedQuery, filters } = parseQuery(`plan ${token} notes`);
+        expect([cleanedQuery, filters!.requiredPhrases]).toEqual(['plan notes', [' budget ']]);
+    });
+
+    it('a stop-word is required too, not ignored', () => {
+        expect(parseQuery('f:the').filters!.requiredPhrases).toEqual([' the ']);
+    });
+
+    it('a dash inside a quoted value belongs to the value, not to an exclusion', () => {
+        const { cleanedQuery, filters } = parseQuery('f:"rm -rf" linux -draft');
+        expect([cleanedQuery, filters!.requiredPhrases, filters!.exclude]).toEqual(['linux', [' rm rf '], ['draft']]);
+    });
+
+    it.each(['f:', 'f:++', 'F:\\Vault\\a.md', 'pdf:budget'])('%s stays text', raw => {
+        expect(parseQuery(raw)).toEqual({ cleanedQuery: raw, filters: null });
+    });
+});
+
+describe('notePathsWithAllPhrases', () => {
+    it.each([
+        ['thesis', 'Two theses compared'],
+        ['countries', 'One country only'],
+        ['analysis', 'ANALYSES of data'],
+        ['cafe', 'ガイド: the Café'],
+        ['às', 'às vezes'],
+        ['İstanbul', 'trip to istanbul'],
+        ['プラン', '東京 プラン'],
+        ['a', 'only a word'],
+    ])('f:%s passes a note with the text "%s"', (word, body) => {
+        const chunk = makeChunk({ note_path: 'n.md', title: '' });
+        const phrases = parseQuery(`f:${word}`).filters!.requiredPhrases!;
+        expect([...notePathsWithAllPhrases([chunk], phrases, () => body)]).toEqual(['n.md']);
     });
 });
 

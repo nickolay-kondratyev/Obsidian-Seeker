@@ -418,6 +418,95 @@ test("e1c. filter menu: clicking the search icon and picking \"Folder notes only
 	}
 });
 
+test("e1f. word filter: f: becomes a pill, and arrowing into it edits its word", async ({}, testInfo) => {
+	const folderNoteTitle = titleOf(FOLDER_NOTE_NOTES.folderNote);
+	const pill = page.locator(".seeker-pill-filter");
+	const value = pill.locator(".seeker-pill-v");
+	await openModal();
+	try {
+		// GIVEN text, then f: and a word no note has
+		await page.keyboard.type(`notes f:${FOLDER_NOTE_TOKEN}x`);
+		await expect(value).toHaveText(`${FOLDER_NOTE_TOKEN}x`);
+		await expect(pill).toHaveClass(/is-editing/);
+		await expect(page.locator(SEEKER_DOM.resultRow)).toHaveCount(0, { timeout: RESULTS_TIMEOUT_MS });
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("word-filter-editing.png") });
+		// WHEN Space leaves the pill THEN typing goes to the text again
+		await page.keyboard.type(" z");
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("notes z");
+		await expect(pill).not.toHaveClass(/is-editing/);
+		// WHEN the caret moves left into the pill and the extra letter is deleted
+		for (let i = 0; i < "notes z".length + 1; i++) await page.keyboard.press("ArrowLeft");
+		await expect(pill).toHaveClass(/is-editing/);
+		await page.keyboard.press("Backspace");
+		// THEN the filter follows
+		await expect(value).toHaveText(FOLDER_NOTE_TOKEN);
+		await expectResultsToShow([folderNoteTitle]);
+		// WHEN Escape is pressed THEN only the edit ends
+		await page.keyboard.press("Escape");
+		await expect(pill).not.toHaveClass(/is-editing/);
+		await expect(page.locator(SEEKER_DOM.modal)).toBeVisible();
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("word-filter-done.png") });
+		// WHEN the pill is clicked and emptied THEN one more Backspace removes it
+		await value.click();
+		await expect(pill).toHaveClass(/is-editing/);
+		for (let i = 0; i <= FOLDER_NOTE_TOKEN.length; i++) await page.keyboard.press("Backspace");
+		await expect(pill).toHaveCount(0);
+		await expect(page.locator(SEEKER_DOM.edit)).toBeFocused();
+	} finally {
+		await closeModal();
+	}
+});
+
+test("e1g. word filter: a click moves the edit from one filter pill to another", async () => {
+	const pills = page.locator(".seeker-pill-filter");
+	await openModal();
+	try {
+		// GIVEN two filter pills, the second one being edited
+		await page.keyboard.type("f:alpha f:beta");
+		await expect(pills.nth(1)).toHaveClass(/is-editing/);
+		// WHEN the edited pill's own label is clicked THEN the edit goes on
+		await pills.nth(1).locator(".seeker-pill-k").click();
+		await page.keyboard.type("x");
+		await expect(pills.nth(1).locator(".seeker-pill-v")).toHaveText("betax");
+		// WHEN the first pill is clicked THEN typing goes there
+		await pills.nth(0).locator(".seeker-pill-v").click();
+		await page.keyboard.type("y");
+		await expect(pills.locator(".seeker-pill-v")).toHaveText(["alphay", "betax"]);
+	} finally {
+		await page.keyboard.press("Escape"); // ends the edit
+		await closeModal();
+	}
+});
+
+test("e1h. word filter: a Space from a soft keyboard (no usable keydown) leaves the pill", async () => {
+	await openModal();
+	try {
+		await page.keyboard.type("f:alpha");
+		// WHEN the text arrives as input events only, as Android keyboards send it
+		await page.keyboard.insertText(" ");
+		await page.keyboard.insertText("notes");
+		await expect(page.locator(".seeker-pill-filter .seeker-pill-v")).toHaveText("alpha");
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("notes");
+	} finally {
+		await closeModal();
+	}
+});
+
+test("e1i. word filter: a long phrase wraps inside the search window", async () => {
+	const field = page.locator(".seeker-q");
+	await openModal();
+	try {
+		const before = (await field.boundingBox())!;
+		await page.keyboard.type(`f:"${"lorem ipsum dolor ".repeat(20)}`);
+		const during = (await field.boundingBox())!;
+		const removeButton = (await page.locator(".seeker-pill-filter .seeker-pill-x").boundingBox())!;
+		expect([during.x, removeButton.x < before.x + before.width]).toEqual([before.x, true]);
+	} finally {
+		await page.keyboard.press("Escape"); // ends the edit
+		await closeModal();
+	}
+});
+
 const CUSTOM_SEARCHES_COMMAND_ID = `${PLUGIN_ID}:custom-searches`;
 const CUSTOM_SEARCH_COMMAND_NAME = "E2e custom";
 const CUSTOM_SEARCH_COMMAND_ID = `${PLUGIN_ID}:custom-search-e2e-custom`;

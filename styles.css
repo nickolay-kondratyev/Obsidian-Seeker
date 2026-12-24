@@ -452,6 +452,38 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 35%, transparent);
 }
 
+/* A `filter:` pill opens for editing on click or ←/→. Its value is free text, so a
+   long one wraps: past the window's edge, the caret would scroll the whole window. */
+.seeker-pill-filter {
+    cursor: text;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.seeker-pill-filter .seeker-pill-v {
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.seeker-pill.is-editing {
+    border-color: var(--interactive-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 35%, transparent);
+}
+
+/* inline-block with a width: an empty value must still show its caret. */
+.seeker-pill.is-editing .seeker-pill-v {
+    display: inline-block;
+    min-width: 1ch;
+    outline: none;
+    caret-color: var(--interactive-accent);
+}
+
+.seeker-pill.is-editing .seeker-pill-v:empty::after {
+    content: 'word';
+    color: var(--text-faint);
+}
+
 /* Scoped under .seeker-modal so the .seeker-pill-x part stays above the bumped
    .seeker-modal .seeker-pill .seeker-pill-x base rule (else the selected × would fall
    back to --text-muted on the accent-filled chip). */
@@ -522,6 +554,10 @@
 /* A keyboard-selected pill is the active cursor — hide the synthetic caret so
    there aren't two. The extra .is-pill-selected class outranks the show rule. */
 .seeker-q.is-pill-selected.is-focused.is-empty-edit .seeker-caret {
+    display: none;
+}
+
+.seeker-q.is-pill-editing.is-focused.is-empty-edit .seeker-caret {
     display: none;
 }
 

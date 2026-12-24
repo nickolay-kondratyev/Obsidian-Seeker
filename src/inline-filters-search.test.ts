@@ -65,6 +65,43 @@ describe('GIVEN files that all contain one word and differ in folder, type, prop
         expect(await paths(`${TOKEN} -obsolete`)).toEqual(ALL.filter(p => p !== SIBLING));
     });
 
+    it.each([
+        ['filter:obsolete', [SIBLING]],
+        ['f:OBSOLETE', [SIBLING]],
+        ['f:obsol', []],
+        ['f:"obsolete plan"', [SIBLING]],
+        ['f:"plan obsolete"', []],
+        ['f:gardening', [CANVAS]],
+        ['f:obsolete f:gardening', []],
+        ['f:obsolete -plan', []],
+    ])('WHEN %s is searched with the word and alone THEN only files containing it are listed', async (filter, expected) => {
+        expect([await paths(`${TOKEN} ${filter}`), await paths(filter)]).toEqual([expected, expected]);
+    });
+
+    it('WHEN f: is added to an exact file name THEN the file is listed only if it contains the word', async () => {
+        expect([await paths('plan f:obsolete'), await paths('plan f:gardening')]).toEqual([[SIBLING], [CANVAS]]);
+    });
+
+    it.each([
+        ['f:retired', []],
+        ['-retired', ['Lists/todo.md']],
+    ])('GIVEN a heading was reworded since WHEN %s is searched THEN the old heading does not count', async (filter, expected) => {
+        s.vault.write('Lists/todo.md', `# Retired\n${TOKEN} list with words enough for a section of its own\n`, MTIME);
+        // Enough other notes that the edit tombstones the old index row in place (no compaction).
+        for (let i = 0; i < 8; i++) s.vault.write(`filler/${i}.md`, `filler ${i}\n`, MTIME);
+        await s.reconcile();
+        await s.orch.search('warm');
+        await s.edit('Lists/todo.md', `# Current\n${TOKEN} list with words enough for a section of its own\n`, MTIME + 1);
+        const { tombstoneCount } = (s.orch as unknown as { frameCache: { tombstoneCount: number } }).frameCache;
+        expect([tombstoneCount, await paths(`${filter} lists/`)]).toEqual([1, expected]);
+    });
+
+    it('GIVEN the word is only in a link target WHEN f:retired is searched THEN the note is listed', async () => {
+        s.vault.write('Lists/todo.md', `See [[Retired|the plan]]. ${TOKEN} list with words enough for a section of its own\n`, MTIME);
+        await s.reconcile();
+        expect(await paths('f:retired lists/')).toEqual(['Lists/todo.md']);
+    });
+
     it('WHEN two filters are combined THEN a file must pass both', async () => {
         expect(await paths(`${TOKEN} alpha/ [rating<3]`)).toEqual([SIBLING]);
     });

@@ -19,6 +19,10 @@
 // (only `folder-note`); an unknown value never becomes a pill, and its pill is
 // the one that never duplicates (withPill).
 //
+// `filter:word` (`f:word`) is the one pill edited IN PLACE: typing `f:` turns into
+// an empty pill holding the caret, and ←/→ or a click go back into its value
+// (editPill). Its token value is live while it is edited, so results follow.
+//
 // Caret discipline (ported from the design prototype): the contenteditable is
 // UNCONTROLLED — we never rewrite its text on a re-render, only on the discrete
 // actions (accept ghost, commit pill, delete pill), each followed by
@@ -27,10 +31,10 @@
 import { Platform, setIcon, setTooltip } from 'obsidian';
 import type { SuggestEngine } from './suggest';
 import { parseDateMs } from './fusion';
-import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, resolveRelativeDate, type RelativeDateSpan } from './query-parser';
+import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, phraseForMatch, resolveRelativeDate, WORD_FILTER_ALIAS_SRC, type RelativeDateSpan } from './query-parser';
 import { folderShorthandPath } from './folder-filter';
 
-export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'opened-after' | 'is' | 'prop';
+export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'opened-after' | 'is' | 'filter' | 'prop';
 
 export interface PillToken {
     op: PillOp;
@@ -40,7 +44,7 @@ export interface PillToken {
 }
 
 // The KEYWORD operators the field auto-completes (typed as `tag:`, `path:`,
-// `after:`, `before:`, `opened-after:`, `is:`). These six also commit as pills; bare `#tag`,
+// `after:`, `before:`, `opened-after:`, `is:`, `filter:`). These also commit as pills; bare `#tag`,
 // `[key:value]`, and folder shorthand (`parsing/`) commit as pills too (a `tag`,
 // `prop`, and `folder` pill respectively — see deriveSuggestions()/pendingCommit()),
 // so every filter the backend understands now gets the same inline-pill treatment.
@@ -58,8 +62,18 @@ const OPS: Array<{ key: PillOp; hint: string }> = [
     { key: 'before', hint: 'on/before a date · 7d = 7+ days ago' },
     { key: 'opened-after', hint: 'opened on/after a date · 7d = last 7 days' },
     { key: 'is', hint: 'filter by note kind · folder notes' },
+    { key: 'filter', hint: 'only notes containing the word · short: f:' },
 ];
-const TOK_RE = /^(tag|path|opened-after|after|before|is):(.*)$/i;
+const TOK_RE = /^(tag|path|opened-after|after|before|is|filter):(.*)$/i;
+const WORD_FILTER_ALIAS_RE = new RegExp(`^${WORD_FILTER_ALIAS_SRC}(.+)$`);
+
+// A just-typed `filter:` / `f:` right before the caret: it becomes an empty pill.
+const WORD_FILTER_START_RE = /(^|\s)(?:filter|f):$/i;
+
+/** The text before the caret without its just-typed `filter:` / `f:`; null when there is none. */
+export function textBeforeWordFilterStart(textBeforeCaret: string): string | null {
+    return WORD_FILTER_START_RE.test(textBeforeCaret) ? textBeforeCaret.replace(WORD_FILTER_START_RE, '$1') : null;
+}
 
 // The `is:` value rows, in user terms first, with the shape a folder note has.
 const IS_VALUE_HINTS: Record<string, string> = {
@@ -178,6 +192,7 @@ export function filterMenuRows(dateFieldLabel: string): FilterMenuRow[] {
     return [
         { kind: 'starter', label: 'Tag', syntax: 'tag:', starter: 'tag:' },
         { kind: 'starter', label: 'Folder', syntax: 'path:', starter: 'path:' },
+        { kind: 'starter', label: 'Contains word', syntax: 'filter:', starter: 'filter:' },
         // `[` alone summons the property-key menu; picking a key moves on to its values.
         { kind: 'starter', label: 'Property', syntax: '[key:value]', starter: '[' },
         { kind: 'starter', label: `${field} on/after`, syntax: 'after:', starter: 'after:' },
@@ -278,6 +293,18 @@ export function datePillValue(value: string, nowMs: number): string | null {
     return resolveRelativeDate(value, nowMs) ?? (parseDateMs(value) !== null ? value : null);
 }
 
+// A `filter:` value as the query can carry it: no quotes and no word-leading dashes
+// (the parser would read `-x` as an exclusion). Matching ignores both anyway.
+function wordFilterText(value: string): string {
+    // Quotes first: removing one can put the dash after it at the start of a word.
+    return value.replace(/"/g, ' ').replace(/(^|\s)-+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// Inside `"two wor` a Space belongs to the value instead of ending it.
+function hasOpenQuote(value: string): boolean {
+    return (value.match(/"/g) ?? []).length % 2 === 1;
+}
+
 // A committed pill → its canonical query token (the syntax parseQuery binds).
 export function serializePill(t: PillToken): string {
     switch (t.op) {
@@ -297,6 +324,10 @@ export function serializePill(t: PillToken): string {
             return `opened-after:${t.value}`;
         case 'is':
             return `is:${t.value}`;
+        case 'filter': {
+            const words = wordFilterText(t.value);
+            return /\s/.test(words) ? `filter:"${words}"` : `filter:${words}`;
+        }
         case 'prop':
             // Round-trips any `[key:value]` parseQuery accepts: a plain
             // substring match, a `"quoted"` exact value, or a numeric
@@ -318,6 +349,8 @@ export function serializePill(t: PillToken): string {
 export function pendingCommit(last: string): { op: PillOp; value: string; key?: string } | null {
     const tm = last.match(TOK_RE);
     if (tm && tm[2]) return { op: tm[1].toLowerCase() as PillOp, value: tm[2] };
+    const word = last.match(WORD_FILTER_ALIAS_RE);
+    if (word) return { op: 'filter', value: word[1] };
     // Folder shorthand is checked before `#tag` because query-parser's folder
     // alternative also precedes `#`, so `#cth/` is a folder filter, not a tag.
     if (folderShorthandPath(last) !== null) return { op: 'folder', value: last };
@@ -353,6 +386,12 @@ export function pillValueFor(op: PillOp, value: string, nowMs: number): string |
     if (isDateOp(op)) return datePillValue(stripFilterQuotes(value), nowMs);
     if (op === 'is') return isPillValue(value);
     if (op === 'folder') return folderShorthandPath(value);
+    if (op === 'filter') {
+        // A half-typed `"two wor` keeps the space for its next word.
+        if (/^"[^"]*$/.test(value)) return null;
+        const words = wordFilterText(value);
+        return phraseForMatch(words) === '' ? null : words;
+    }
     if (op === 'path') {
         // Quoted forms (`path:"My Folder/*"`) strip the syntax quotes so the pill
         // stores the bare glob; serializePill re-quotes when it has spaces.
@@ -486,17 +525,26 @@ function isModifierKey(key: string): boolean {
     return key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta';
 }
 
-// True when the caret is collapsed at offset 0 of the editable (nothing typed
-// before it) — the condition under which Backspace deletes the last pill.
-function caretAtStart(el: HTMLElement): boolean {
+// The text of `el` before the collapsed caret; null when the caret is not in it.
+function textBeforeCaret(el: HTMLElement): string | null {
     const s = activeWindow.getSelection();
-    if (!s || !s.rangeCount) return false;
+    if (!s || !s.rangeCount) return null;
     const r = s.getRangeAt(0);
-    if (!r.collapsed) return false;
+    if (!r.collapsed || !el.contains(r.endContainer)) return null;
     const pre = r.cloneRange();
     pre.selectNodeContents(el);
     pre.setEnd(r.endContainer, r.endOffset);
-    return pre.toString().length === 0;
+    return pre.toString();
+}
+
+// True when nothing is typed before the caret — the condition under which
+// Backspace deletes the last pill.
+function caretAtStart(el: HTMLElement): boolean {
+    return textBeforeCaret(el) === '';
+}
+
+function caretAtEnd(el: HTMLElement): boolean {
+    return textBeforeCaret(el) === (el.textContent ?? '');
 }
 
 // Whether a `prop` pill's value would fail to bind as a numeric filter at match
@@ -659,6 +707,9 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
             return { ghost, sugg: { open: items.length > 0, kind: 'value', items, active: 0 } };
         }
 
+        // Any word may be required, so there is nothing to suggest.
+        if (op === 'filter') return { ghost: '', sugg: { ...CLOSED_SUGG } };
+
         if (op === 'tag' || op === 'path') {
             const list = ctx.suggester.listSuggestions(text, 8, ctx.committedPrefix).filter(s => s.kind === op);
             const items: MenuItem[] = list.map(s => ({
@@ -722,6 +773,10 @@ export class PillQueryField {
     // selected pill; any edit/navigation key clears the selection and resumes
     // normal typing. Kept in range by renderPills().
     private selectedPill: number | null = null;
+    // Index of the `filter:` pill whose value holds the caret, and that value's
+    // element; null when none is edited. Unlike a selected pill it HAS DOM focus.
+    private editingPill: number | null = null;
+    private pillEditEl: HTMLElement | null = null;
     // Last claimsEscape() reported to the host (see syncEscapeClaim).
     private escapeClaimed = false;
 
@@ -788,7 +843,9 @@ export class PillQueryField {
         // Keep the editable focused when interacting with the dropdown.
         this.suggEl.addEventListener('mousedown', e => e.preventDefault());
 
-        this.editEl.addEventListener('input', () => this.refresh());
+        this.editEl.addEventListener('input', e => {
+            if ((e as InputEvent).isComposing || !this.startWordFilter()) this.refresh();
+        });
         this.editEl.addEventListener('keydown', e => this.onKeyDown(e));
         // Focus state drives the synthetic caret + the field's focus accent. Fires
         // for both user taps and the modal's programmatic focus()/blur() (the
@@ -845,6 +902,7 @@ export class PillQueryField {
     // modal's "touch the results to scroll → drop the keyboard" gesture; a no-op
     // on desktop (nothing visible changes, the field just loses focus).
     blur(): void {
+        this.pillEditEl?.blur();
         this.editEl.blur();
     }
 
@@ -870,6 +928,7 @@ export class PillQueryField {
         const draft = queryDraftFromString(raw, Date.now());
         this.tokens = draft.tokens;
         this.selectedPill = null;
+        this.editingPill = null;
         this.renderPills();
         this.editEl.textContent = draft.text ? `${draft.text} ` : '';
         caretToEnd(this.editEl);
@@ -879,10 +938,15 @@ export class PillQueryField {
     // ---- serialization: pills + free text → canonical query string ----
 
     private getQueryString(): string {
-        const parts = this.tokens.map(serializePill);
+        const parts = this.committedPills();
         const text = this.readText().trim();
         if (text) parts.push(text);
         return parts.join(' ');
+    }
+
+    // The pills' query tokens. A `filter:` pill with no word in it yet filters nothing.
+    private committedPills(): string[] {
+        return this.tokens.filter(t => t.op !== 'filter' || phraseForMatch(t.value) !== '').map(serializePill);
     }
 
     private readText(): string {
@@ -906,7 +970,7 @@ export class PillQueryField {
             if (activeDocument.activeElement === this.editEl) caretToEnd(this.editEl);
         }
         const text = this.readText();
-        const committedPrefix = this.tokens.map(serializePill).join(' ');
+        const committedPrefix = this.committedPills().join(' ');
         const d = deriveSuggestions(text, { suggester: this.suggester, dateFieldLabel: this.dateFieldLabel, nowMs: Date.now(), committedPrefix });
         this.ghost = d.ghost;
         this.sugg = d.sugg;
@@ -922,6 +986,7 @@ export class PillQueryField {
     // ---- the search icon's filter menu ----
 
     private toggleFilterMenu(): void {
+        this.endPillEdit();
         this.clearPillSelection();
         this.sugg = toggleFilterMenu(this.sugg, this.dateFieldLabel);
         // A ghost completion belongs to the text's own menu; Tab now accepts a
@@ -943,7 +1008,7 @@ export class PillQueryField {
             const base = text.slice(0, text.length - last.length);
             this.editEl.textContent = base + item.opKey + ':';
             caretToEnd(this.editEl);
-            this.refresh();
+            if (!this.startWordFilter()) this.refresh();
         } else if (item.type === 'filter') {
             const next = applyFilterMenuPick({ text: this.readText(), tokens: this.tokens }, item.row);
             this.editEl.textContent = next.text;
@@ -951,7 +1016,7 @@ export class PillQueryField {
             this.tokens = next.tokens;
             this.renderPills();
             // Re-derives from the new trailing `op:` — the value menu typing it shows.
-            this.refresh();
+            if (!this.startWordFilter()) this.refresh();
         } else if (item.type === 'text') {
             // Property-filter rows replace the editable wholesale: the accept
             // string is head + canonical token, which also normalizes away any
@@ -979,7 +1044,9 @@ export class PillQueryField {
     }
 
     private removeToken(i: number): void {
-        this.tokens.splice(i, 1);
+        const token = this.tokens[i];
+        this.endPillEdit(); // may itself drop a pill, so find the index again
+        this.tokens = this.tokens.filter(t => t !== token);
         // The × button can fire while a different pill is keyboard-selected;
         // drop the now-possibly-stale selection rather than let it dangle.
         this.selectedPill = null;
@@ -989,7 +1056,128 @@ export class PillQueryField {
         this.refresh();
     }
 
+    // ---- editing a `filter:` pill in place ----
+
+    // Turn a `filter:` / `f:` just typed before the caret into an empty pill that
+    // takes the caret, so the next letters land in the filter. False when there is none.
+    private startWordFilter(): boolean {
+        const before = textBeforeCaret(this.editEl);
+        const kept = before === null ? null : textBeforeWordFilterStart(before);
+        if (before === null || kept === null) return false;
+        this.editEl.textContent = kept + this.readText().slice(before.length);
+        this.tokens = [...this.tokens, { op: 'filter', value: '' }];
+        this.refresh();
+        this.editPill(this.tokens.length - 1, 'end');
+        return true;
+    }
+
+    private editPill(i: number, caret: 'start' | 'end'): void {
+        this.selectedPill = null;
+        this.editingPill = i;
+        this.sugg = { ...CLOSED_SUGG };
+        this.ghost = '';
+        this.renderGhost();
+        this.renderSugg();
+        this.renderPills();
+        const el = this.pillEditEl;
+        if (!el) return;
+        el.focus();
+        if (caret === 'start') caretToStart(el);
+        else caretToEnd(el);
+    }
+
+    // Leave the edited pill; one left without a word is dropped. Moves no focus and
+    // emits nothing: the query already followed every keystroke.
+    private endPillEdit(): void {
+        if (this.editingPill == null) return;
+        const token = this.tokens[this.editingPill];
+        this.editingPill = null;
+        const value = pillValueFor('filter', wordFilterText(token.value), Date.now());
+        if (value === null) this.tokens = this.tokens.filter(t => t !== token);
+        else token.value = value;
+        this.renderPills();
+        this.updatePlaceholder();
+    }
+
+    private finishPillEdit(): void {
+        this.endPillEdit();
+        this.focus();
+    }
+
+    // Step from the edited pill to its neighbour, or past the last one into the text.
+    private leavePillEdit(dir: -1 | 1): void {
+        const i = this.editingPill;
+        if (i == null || (dir < 0 && i === 0)) return;
+        const token = this.tokens[i];
+        this.endPillEdit();
+        const next = dir < 0 ? i - 1 : this.tokens.includes(token) ? i + 1 : i;
+        if (next < this.tokens.length) {
+            this.enterPill(next, dir);
+            return;
+        }
+        this.editEl.focus();
+        caretToStart(this.editEl);
+    }
+
+    private onPillEditInput(token: PillToken, el: HTMLElement): void {
+        token.value = el.textContent ?? '';
+        // Same WebKit delete-to-empty residue as in refresh().
+        if (el.firstChild && token.value.trim() === '') {
+            el.textContent = '';
+            caretToEnd(el);
+        }
+        this.cb.onQueryChange(this.getQueryString());
+    }
+
+    // Android soft keyboards send no usable keydown (keyCode 229), only this event.
+    private onPillEditBeforeInput(e: InputEvent, el: HTMLElement): void {
+        if (e.inputType !== 'insertText' || e.data !== ' ' || hasOpenQuote(el.textContent ?? '')) return;
+        e.preventDefault();
+        this.finishPillEdit();
+    }
+
+    private onPillEditKeyDown(e: KeyboardEvent, el: HTMLElement): void {
+        if (e.isComposing || e.keyCode === 229) return; // the IME owns the key, see onKeyDown
+        const text = el.textContent ?? '';
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            this.cb.onNavigate(e.key === 'ArrowDown' ? 1 : -1);
+        } else if (e.key === 'ArrowLeft' && !e.shiftKey && caretAtStart(el)) {
+            e.preventDefault();
+            this.leavePillEdit(-1);
+        } else if (e.key === 'ArrowRight' && !e.shiftKey && caretAtEnd(el)) {
+            e.preventDefault();
+            this.leavePillEdit(1);
+        } else if ((e.key === 'Backspace' || e.key === 'Delete') && text === '') {
+            e.preventDefault();
+            this.finishPillEdit(); // drops the empty pill
+        } else if (e.key === 'Enter') {
+            if (Platform.isMobile) {
+                e.preventDefault();
+                if (!e.shiftKey) this.blur();
+                return;
+            }
+            e.preventDefault();
+            if (e.metaKey || e.ctrlKey) this.cb.onSubmit(true);
+            else if (e.shiftKey) this.cb.onInsertLink();
+            else this.finishPillEdit();
+        } else if (e.key === 'Tab' || (e.key === ' ' && !hasOpenQuote(text))) {
+            e.preventDefault();
+            this.finishPillEdit();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            this.dismissEscapable();
+        }
+    }
+
     // ---- keyboard pill selection ----
+
+    // Arrive on pill `i` with ← (dir -1) or →: a `filter:` pill opens for editing
+    // with the caret on the side the user came from, any other is highlighted.
+    private enterPill(i: number, dir: -1 | 1): void {
+        if (this.tokens[i].op === 'filter') this.editPill(i, dir < 0 ? 'end' : 'start');
+        else this.selectPill(i);
+    }
 
     // Highlight the pill at index `i`. The editable keeps DOM focus (pills aren't
     // focusable), so this only repaints the highlight and never moves the caret.
@@ -1077,12 +1265,12 @@ export class PillQueryField {
         if (e.key === 'ArrowLeft') {
             if (this.selectedPill != null) {
                 e.preventDefault();
-                this.selectPill(Math.max(0, this.selectedPill - 1));
+                this.enterPill(Math.max(0, this.selectedPill - 1), -1);
                 return;
             }
             if (this.tokens.length && caretAtStart(this.editEl)) {
                 e.preventDefault();
-                this.selectPill(this.tokens.length - 1);
+                this.enterPill(this.tokens.length - 1, -1);
                 return;
             }
             return;
@@ -1096,7 +1284,7 @@ export class PillQueryField {
                     this.clearPillSelection();
                     caretToStart(this.editEl);
                 } else {
-                    this.selectPill(next);
+                    this.enterPill(next, 1);
                 }
                 return;
             }
@@ -1199,15 +1387,19 @@ export class PillQueryField {
     // ---- Escape ----
 
     // Is something showing that Escape should dismiss before the modal closes:
-    // a selected pill or a visible suggestion menu?
+    // a selected or edited pill or a visible suggestion menu?
     claimsEscape(): boolean {
-        return this.selectedPill != null || (this.sugg.open && this.sugg.items.length > 0);
+        return this.selectedPill != null || this.editingPill != null || (this.sugg.open && this.sugg.items.length > 0);
     }
 
     // Escape's job inside the field: a selected pill takes the first press
     // (deselect only), then an open menu. Returns false when there was nothing
     // to dismiss, i.e. Escape should close the modal.
     dismissEscapable(): boolean {
+        if (this.editingPill != null) {
+            this.finishPillEdit();
+            return true;
+        }
         if (this.selectedPill != null) {
             this.clearPillSelection();
             return true;
@@ -1245,6 +1437,8 @@ export class PillQueryField {
         // Root flag the synthetic-caret CSS keys off: while a pill owns the
         // keyboard, the blinking text caret would be a second, competing cursor.
         this.rootEl.toggleClass('is-pill-selected', this.selectedPill != null);
+        this.rootEl.toggleClass('is-pill-editing', this.editingPill != null);
+        this.pillEditEl = null;
         this.tokens.forEach((t, i) => {
             const pill = createSpan({ cls: `seeker-pill seeker-pill-${t.op}` });
             if (i === this.selectedPill) pill.addClass('is-selected');
@@ -1268,7 +1462,22 @@ export class PillQueryField {
             // A prop pill's keycap is its frontmatter key (`context:`), not the
             // internal op name; every other op labels with the op itself.
             pill.createSpan({ cls: 'seeker-pill-k', text: t.op === 'prop' ? `${t.key}:` : `${t.op}:` });
-            pill.createSpan({ cls: 'seeker-pill-v', text: t.op === 'folder' ? serializePill(t) : t.value });
+            const valueEl = pill.createSpan({ cls: 'seeker-pill-v', text: t.op === 'folder' ? serializePill(t) : t.value });
+            if (t.op === 'filter') {
+                // A native press outside the edited value would blur it, and the blur
+                // repaints the pills: the pressed one is gone before its click arrives.
+                pill.addEventListener('mousedown', e => {
+                    if (this.pillEditEl !== valueEl || !valueEl.contains(e.target as Node)) e.preventDefault();
+                });
+            }
+            if (i === this.editingPill) this.makePillValueEditable(pill, valueEl, t);
+            else if (t.op === 'filter') {
+                pill.addEventListener('click', e => {
+                    if ((e.target as HTMLElement).closest('.seeker-pill-x')) return;
+                    this.endPillEdit(); // may drop an empty pill, so find the index again
+                    this.editPill(this.tokens.indexOf(t), 'end');
+                });
+            }
             const x = pill.createEl('button', { cls: 'seeker-pill-x', text: '×' });
             x.setAttr('aria-label', 'remove filter');
             // Pointer affordance only: Obsidian's Modal.open() focuses the FIRST
@@ -1281,6 +1490,26 @@ export class PillQueryField {
             this.fieldEl.insertBefore(pill, editWrap);
         });
         this.syncEscapeClaim();
+    }
+
+    private makePillValueEditable(pill: HTMLElement, valueEl: HTMLElement, token: PillToken): void {
+        this.pillEditEl = valueEl;
+        pill.addClass('is-editing');
+        valueEl.contentEditable = 'true';
+        valueEl.spellcheck = false;
+        valueEl.setAttribute('enterkeyhint', 'search');
+        valueEl.setAttribute('autocapitalize', 'off');
+        valueEl.setAttribute('aria-label', 'Word the notes must contain');
+        valueEl.addEventListener('input', () => this.onPillEditInput(token, valueEl));
+        valueEl.addEventListener('beforeinput', e => this.onPillEditBeforeInput(e, valueEl));
+        valueEl.addEventListener('keydown', e => this.onPillEditKeyDown(e, valueEl));
+        valueEl.addEventListener('focus', () => this.rootEl.addClass('is-focused'));
+        valueEl.addEventListener('blur', () => {
+            // Still the active element = the whole window lost focus: keep the edit.
+            if (this.pillEditEl !== valueEl || activeDocument.activeElement === valueEl) return;
+            this.rootEl.removeClass('is-focused');
+            this.endPillEdit();
+        });
     }
 
     private renderGhost(): void {

@@ -161,6 +161,10 @@ export interface QueryFilters {
     // Unlike the metadata filters above, this is applied note-level in search()
     // (compileMatcher is metadata-only and can't see content), not in the matcher.
     exclude: string[] | null;
+    // Hard word filters (`filter:word` / `f:word`): a note passes only when its
+    // title/text contains EVERY one of these. Each entry is a normalized phrase
+    // (query-parser.ts phraseForMatch). Applied note-level in search(), like `exclude`.
+    requiredPhrases: string[] | null;
 }
 
 // Vault-specific facts the PURE parser/matcher (query-parser.ts) can't read for

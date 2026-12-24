@@ -49,6 +49,11 @@
 //                                     Aliases from ctx.folderAliases expand a typed
 //                                     alias to itself PLUS its target folder(s),
 //                                     transitively and cycle-safe (folder-filter.ts).
+//   filter:word | f:word | f:"a b" -> requiredPhrases: only notes whose title/text
+//                                     contains the whole word (or the quoted words
+//                                     next to each other), case-insensitive; several =
+//                                     AND. Note-level like `-term`, but it honors
+//                                     stop-words; see phraseForMatch().
 //   -term                          -> exclude (note-level negation, Obsidian `-`)
 // Matched tokens are STRIPPED from the text and NOT re-injected: the residual
 // is pure semantic content for the embedder, and tag hierarchy is enforced by
@@ -73,8 +78,8 @@ import { compileFolderSegments, isNoteUnderFolderSegments, expandFolderTerms, FO
 // Shared query-side tokenizer for `-term` negation (see tokenizeForMatch
 // below): the same seekerTokenize + processQueryTerm pipeline BM25 itself uses
 // to process a query (bm25.ts distinctQueryTerms), not an ad-hoc duplicate.
-import { seekerTokenize } from './tokenize';
-import { processQueryTerm } from './bm25';
+import { hasCjk, seekerTokenize } from './tokenize';
+import { foldDiacritics, processQueryTerm } from './bm25';
 
 // Tag/property-key character grammar — SHARED with the doc-side inline-tag
 // scanner (tag-grammar.ts, where the full derivation comment lives): both
@@ -138,6 +143,11 @@ import { TAG_CH, TAG_RUN } from './tag-grammar';
 // literal-prefix alternatives restores pre-R2-#9 bracket-to-bracket (and
 // prefix-to-bracket) adjacency while keeping the mid-word guard where it's
 // actually needed.
+//
+// `f:` never binds before a slash: that is a pasted Windows path (`F:\\Vault\\a.md`),
+// which the file-name match reads. A capital F is accepted because phones capitalize
+// the first letter.
+export const WORD_FILTER_ALIAS_SRC = '[Ff]:(?![\\\\/])';
 const INLINE_FILTER_RE = new RegExp(
     `\\[(?<ckey>${TAG_CH}+)\\s*(?::\\s*)?(?<cop>[<>=])\\s*(?<cval>[^\\]]+?)\\s*\\]` +
     `|\\[(?<skey>${TAG_CH}+)\\s*:\\s*(?<sval>[^\\]]+?)\\s*\\]` +
@@ -147,6 +157,7 @@ const INLINE_FILTER_RE = new RegExp(
     `|after:(?<dafter>"[^"]+"|\\S+)` +
     `|before:(?<dbefore>"[^"]+"|\\S+)` +
     `|is:(?<isval>\\S+)` +
+    `|(?:[Ff]ilter:|${WORD_FILTER_ALIAS_SRC})(?<word>"[^"]+"|\\S+)` +
     `|\\.(?<ftype>[\\p{L}\\p{N}]+)(?=\\s|$)` +
     `|(?<folder>(?!-)${FOLDER_SHORTHAND_SRC})(?=\\s|$)` +
     `|#(?<thash>${TAG_RUN}))`,
@@ -328,7 +339,9 @@ const DEFAULT_DATE_FIELD = { key: 'created' as RecencyKeyChoice, createdProp: 'c
 // parse time on iOS WKWebView before 16.4 and would take the whole module down.
 // `(?:^|\s)` consumes one leading whitespace, which the callback replaces with a
 // single space anyway, so behaviour is identical and the term stays group 1.
-const NEGATION_RE = /(?:^|\s)-(\S+)/g;
+// The first alternative steps over a quoted word filter, so the dash in `f:"rm -rf"`
+// stays part of its value (group 1 is then undefined).
+const NEGATION_RE = /(?:^|\s)(?:[Ff]ilter|[Ff]):"[^"]+"|(?:^|\s)-(\S+)/g;
 
 // Negation tokenization routes through the SAME shared pipeline BM25 query
 // terms use (seekerTokenize, default derived:true, then processQueryTerm — see
@@ -353,6 +366,40 @@ function tokenizeForMatch(text: string): string[] {
     return out;
 }
 
+/**
+ * The form `filter:` compares: the text's words in order (lowercase, accents folded,
+ * plural = singular), space-separated with a space at both ends, so `includes` on two
+ * of them is a whole-word, adjacent-words match. '' when the text has no word.
+ * Unlike tokenizeForMatch it keeps stop-words (a hard filter must not ignore what was
+ * typed) and leaves out derived tokens, which would break the adjacency.
+ */
+export function phraseForMatch(text: string): string {
+    const words = seekerTokenize(text, { derived: false }).map(w => processQueryTerm(w) ?? w.toLowerCase());
+    return words.length === 0 ? '' : ` ${words.join(' ')} `;
+}
+
+// The most letters at its end in which a word and its phraseForMatch form differ
+// (theses -> thesis).
+const MAX_CHANGED_ENDING = 2;
+
+/**
+ * A fast "no" for one phrase, so that most chunks skip the ~100x slower tokenizing:
+ * false only when `text` cannot contain the phrase. It looks for the start of each word
+ * in the lowercase text without accents. CJK words are not checked (never folded).
+ */
+function phrasePrecheck(phrase: string): (foldedText: string) => boolean {
+    const starts = phrase.trim().split(' ').filter(w => !hasCjk(w)).map(w => {
+        const folded = foldDiacritics(w);
+        return folded.slice(0, Math.max(1, folded.length - MAX_CHANGED_ENDING));
+    });
+    return foldedText => starts.every(start => foldedText.includes(start));
+}
+
+// Unlike foldDiacritics, this also folds a text that contains CJK.
+function foldForPrecheck(text: string): string {
+    return text.toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '');
+}
+
 interface ParsedGroups {
     ckey?: string;   // comparison: [key>n]
     cop?: string;
@@ -365,6 +412,7 @@ interface ParsedGroups {
     dbefore?: string; // before:DATE
     oafter?: string;  // opened-after:DATE
     isval?: string;   // is:VALUE
+    word?: string;    // filter:WORD / f:WORD
     ftype?: string;   // .md / .canvas (standalone word)
     folder?: string;  // standalone word ending in `/` (folder shorthand)
     thash?: string;
@@ -382,6 +430,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const frontmatter: Record<string, string> = {};
     const includePaths: string[] = [];
     const exclude: string[] = [];
+    const requiredPhrases: string[] = [];
     const numeric: Array<{ key: string; op: '<' | '>' | '='; value: number }> = [];
     const numericMismatch: string[] = [];
     let dateAfter: string | null = null;
@@ -414,7 +463,8 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     // token produced). It means the text was transformed even though no filter
     // was extracted, so the no-op early-return below must not resurrect the raw.
     let droppedDeferredNegation = false;
-    const afterNegation = raw.replace(NEGATION_RE, (match: string, term: string): string => {
+    const afterNegation = raw.replace(NEGATION_RE, (match: string, term: string | undefined): string => {
+        if (term === undefined) return match; // a quoted word filter, read below
         // Negated operator/phrase forms (`-#tag`, `-[k:v]`, `-path:…`, anything
         // with `:`) are deferred. DROP them rather than leaving them as text —
         // otherwise the inline-filter regex below would re-parse the bare
@@ -432,7 +482,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const stripped = afterNegation.replace(INLINE_FILTER_RE, (...args: unknown[]): string => {
         // With named groups, the final replace() argument is the groups object.
         const groups = args[args.length - 1] as ParsedGroups;
-        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, ftype, folder, thash } = groups;
+        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, word, ftype, folder, thash } = groups;
 
         // Comparison `[key>n]` — operator present, colon optional. Routes by the
         // key's DECLARED type (key case preserved for property lookup):
@@ -497,6 +547,13 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
             folderNote = true;
             return ' ';
         }
+        // Punctuation alone has no word to require, so it stays text.
+        if (word !== undefined) {
+            const phrase = phraseForMatch(word);
+            if (phrase === '') return args[0] as string;
+            requiredPhrases.push(phrase);
+            return ' ';
+        }
         // A standalone `.ext` word binds only a known file type; any other
         // extension stays text, the same fallthrough as an unknown is: value.
         if (ftype !== undefined) {
@@ -520,7 +577,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         Object.keys(frontmatter).length === 0 &&
         includePaths.length === 0 &&
         includeFolders.length === 0 &&
-        exclude.length === 0 &&
+        exclude.length === 0 && requiredPhrases.length === 0 &&
         numeric.length === 0 && numericMismatch.length === 0 &&
         dateAfter === null && dateBefore === null && openedAfter === null &&
         !folderNote && fileTypes.size === 0;
@@ -546,6 +603,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         fileTypes: fileTypes.size ? [...fileTypes] : null,
         numericTypeMismatch: numericMismatch.length ? numericMismatch : null,
         exclude: exclude.length ? exclude : null,
+        requiredPhrases: requiredPhrases.length ? requiredPhrases : null,
     };
     return { cleanedQuery, filters };
 }
@@ -650,7 +708,13 @@ const DECIDED_WITHOUT_INDEX: Record<keyof QueryFilters, boolean> = {
     dateAfter: false,
     dateBefore: false,
     exclude: false,
+    requiredPhrases: false,
 };
+
+/** True when judging the filters needs the notes' text, which the resident frame lacks. */
+export function filtersNeedNoteText(f: QueryFilters): boolean {
+    return (f.exclude?.length ?? 0) > 0 || (f.requiredPhrases?.length ?? 0) > 0;
+}
 
 /** True when compileMatcher(f) reads nothing of a chunk but its `note_path`, so it can
  *  also judge a file that is not indexed yet. */
@@ -812,4 +876,29 @@ export function excludedNotePaths(
         }
     }
     return excluded;
+}
+
+/**
+ * Resolve `filter:word` to the notes that pass: those whose chunks (title + body +
+ * link_terms: the link targets cleaned out of the body) together contain every phrase.
+ * `phrases` come from parseQuery (phraseForMatch form); `getBody` as in excludedNotePaths.
+ */
+export function notePathsWithAllPhrases(
+    chunks: ChunkMeta[],
+    phrases: string[],
+    getBody: (chunkId: string) => string | undefined,
+): Set<string> {
+    const mayContain = new Map(phrases.map(p => [p, phrasePrecheck(p)]));
+    const missingByPath = new Map<string, string[]>();
+    for (const c of chunks) {
+        const path = c.note_path ?? '';
+        const missing = missingByPath.get(path) ?? phrases;
+        if (missing.length === 0) continue; // sibling chunks already have them all
+        const raw = `${c.title ?? ''}\n${getBody(c.chunk_id) ?? ''}\n${c.link_terms ?? ''}`;
+        const folded = foldForPrecheck(raw);
+        const possible = missing.filter(p => mayContain.get(p)?.(folded));
+        const text = possible.length > 0 ? phraseForMatch(raw) : '';
+        missingByPath.set(path, missing.filter(p => !text.includes(p)));
+    }
+    return new Set([...missingByPath].filter(([, missing]) => missing.length === 0).map(([path]) => path));
 }

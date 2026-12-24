@@ -108,7 +108,7 @@ Seeker uses its embedding model only when your words need it. These searches ski
 
 Anything else uses the model. With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.
 
-Tag searches appear as you type, even while Seeker is indexing; notes still being indexed join the list when that is done. A search that excludes a word (`-draft`) takes a moment longer, because Seeker has to read the note text.
+Tag searches appear as you type, even while Seeker is indexing; notes still being indexed join the list when that is done. A search that excludes or requires a word (`-draft`, `f:budget`) takes a moment longer, because Seeker has to read the note text.
 
 ## Filters
 
@@ -127,6 +127,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 | Last opened | `opened-after:2026-11-01`, `opened-after:7d` | Notes you opened on or after the date — same dates and spans as `after:`, and `0d` is today. On its own it lists the most recently opened first. Opens on your other devices count once sync delivers them. Opens are recorded from when you installed or updated to this version of Seeker. By default it also lists notes **modified** in that time, so edits made outside Obsidian (by someone else, git, or a script) show up too; turn off **Opened-after includes modified notes** under **Settings → Relevance → Advanced relevance settings** to list only opened notes. The menu offers today / last 7 / last 30 days. |
 | Folder notes | `is:folder-note` | Only notes named like the folder they sit in, e.g. `Projects/Alpha/Alpha.md` (capitals don't matter). A note next to its folder (`Projects/Alpha.md` beside `Projects/Alpha/`) does not count, and neither do images. On its own it lists folder notes newest first. |
 | File type | `.canvas`, `.md` | Only canvases, or only markdown notes. Type it as its own word anywhere in the box (`readme.md` is still a normal search word). Type both to allow both. `.ca` + Tab completes to `.canvas`. On its own it lists those files newest first. |
+| Contains word | `filter:budget`, `f:budget`, `f:"two words"` | Only notes whose title or text contains the whole word (capitals don't matter; singular and plural count as the same). Quoted words must stand next to each other. Several filters: a note must pass all. It turns into a pill as you type; Space or Enter returns to the search text, and ← / → or a click goes back into the pill to edit the word. |
 | Exclude | `-draft` | Leave out notes containing the word |
 
 ### Folder shortcuts and aliases
@@ -137,11 +138,11 @@ Under **Settings → Seeker → Folder aliases** you can map a short folder word
 
 ## Exact file names
 
-Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It also works with filters; a note that is not indexed yet is then listed only if the filters are about its path, file type or last-opened time, because tags, properties and dates come from the index. It lists at most five files that share the name.
+Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It also works with filters; a note that is not indexed yet is then listed only if the filters are about its path, file type or last-opened time, because tags, properties, dates and words come from the index. It lists at most five files that share the name.
 
 A pasted path works too: the absolute path (`/Users/me/MyVault/inbox/tmp.md`), the path inside the vault (`inbox/tmp.md`), or only its last part (`projects/inbox/tmp.md` for `work/projects/inbox/tmp.md`). An absolute path is recognized by the name of the vault folder, so it also works when it was copied on another device.
 
-It works with filters too: `opened-after:7d tmp` lists `tmp.md` only if it passes that filter (see [Filters](#filters)). A filtered match must be indexed. It appears a moment later when the index is still being read, or when the search excludes a word (`-draft`).
+It works with filters too: `opened-after:7d tmp` lists `tmp.md` only if it passes that filter (see [Filters](#filters)). A filtered match must be indexed. It appears a moment later when the index is still being read, or when the search excludes or requires a word (`-draft`, `f:budget`).
 
 ## Direct matches and simple search
 
@@ -153,7 +154,7 @@ Turn on **Simple search** for a rule to answer search queries that are only a ma
 2. notes that mention the id in their title, text, or property values (**Mentions**),
 3. the other notes matching your filters, most recent first.
 
-All filters (`#tag`, `path:`, dates, `-term`) still apply. With the toggle off, the same query runs hybrid search as before.
+All filters (`#tag`, `path:`, dates, `-term`, `filter:word`) still apply. With the toggle off, the same query runs hybrid search as before.
 
 While simple search is active, the search window shows a **Simple search** indicator (exact matches first, then mentions — no embedding model) and hides the result map so results use the full width. The map returns for other searches.
 
