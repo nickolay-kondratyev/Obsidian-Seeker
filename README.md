@@ -63,6 +63,7 @@ Inside the search window:
 | `Cmd/Ctrl + Enter` | Open in a new tab (configurable in settings) |
 | `Tab` | Accept the autosuggestion |
 | `Shift + Enter` | Insert a link to the result into the current note |
+| `Cmd/Ctrl + N` | Create a note at the top of the vault, named after the typed words (filters left out), or open it if it exists. Empty box: an untitled note |
 | **copy link** (footer) | Copy a shareable `obsidian://` link that reopens this search |
 | `Esc` | Close |
 

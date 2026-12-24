@@ -317,6 +317,21 @@ test("e. Enter opens the top result", async () => {
 	await closeModal();
 });
 
+test("e0. Mod+N creates a note from the typed words and leaves the cursor in it", async () => {
+	const name = "seeker new note sanity";
+	await openModal();
+	await page.keyboard.type(name);
+	await page.keyboard.press("ControlOrMeta+n");
+	await expect(page.locator(SEEKER_DOM.modal)).toBeHidden();
+	const activePath = () =>
+		page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path ?? null);
+	await expect.poll(activePath).toBe(`${name}.md`);
+	// AND typing lands in the new note
+	await page.keyboard.type("typed after create");
+	await expect.poll(() => page.locator(".workspace-leaf.mod-active .cm-content").textContent()).toBe("typed after create");
+	await deleteAndIndex(`${name}.md`);
+});
+
 const basenameOf = (notePath: string): string => notePath.replace(/\.md$/, "");
 /** A result row's title: the file name without `.md` (`noteTitle` in `src/search-modal.ts`). */
 const titleOf = (notePath: string): string => basenameOf(path.basename(notePath));

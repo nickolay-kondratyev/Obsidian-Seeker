@@ -1523,18 +1523,21 @@
    Thresholds are measured, not guessed: @container compares the bar's
    CONTENT-box width (modal width − 28px padding) and each tier fires just
    before the bar with that hint still present would overflow. Measured groups
-   (macOS labels) sum to 646px content incl. gaps; the widest label variants
+   (macOS labels) sum to ~760px content incl. gaps; the widest label variants
    ("Shift" for ⇧, "new window" for the alt-open hint) add ~45px, so tiers sit
    at the worst-case sum + margin — at most one hint sheds a few px early on
    the narrow variants, which beats clipping. Re-measure if hints change. */
-@container (max-width: 700px) {
+@container (max-width: 815px) {
     .seeker-foot-grp-autosuggest { display: none; }
 }
-@container (max-width: 565px) {
+@container (max-width: 680px) {
     .seeker-foot-grp-insertlink { display: none; }
 }
-@container (max-width: 435px) {
+@container (max-width: 550px) {
     .seeker-foot-grp-alt { display: none; }
+}
+@container (max-width: 435px) {
+    .seeker-foot-grp-newnote { display: none; }
 }
 
 .seeker-foot-spacer {

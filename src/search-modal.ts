@@ -27,6 +27,7 @@ import {
     isInsertableFile,
     resolveInsertLinkSubpath,
 } from './insert-link';
+import { findOrCreateNote } from './new-note';
 import { CanvasResultOpener } from './canvas-open';
 import { ImageResultOpener, referrersOf, embedLineFor, type ImageOpenTarget } from './image-open';
 import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
@@ -489,6 +490,11 @@ export class SeekerSearchModal extends Modal {
             return false; // handled: Obsidian preventDefaults + stops propagation
         });
         this.fieldEscapeScope = escapeScope;
+        // On the modal's scope, so it shadows Obsidian's own Mod+N only while open.
+        this.scope.register(['Mod'], 'n', () => {
+            void this.createNoteFromQuery();
+            return false;
+        });
         this.field = new PillQueryField(contentEl, this.suggester, {
             onQueryChange: q => this.scheduleSearch(q),
             onNavigate: dir => this.moveSelection(dir),
@@ -760,6 +766,7 @@ export class SeekerSearchModal extends Modal {
         } else {
             grp(g => { kbd(g, 'Shift'); kbd(g, '↵'); g.createSpan({ text: ' insert link' }); }, 'seeker-foot-grp-insertlink');
         }
+        grp(g => { kbd(g, Platform.isMacOS ? '⌘' : 'Ctrl'); kbd(g, 'N'); g.createSpan({ text: ' new note' }); }, 'seeker-foot-grp-newnote');
         // Copy a shareable obsidian://seeker deep-link for the CURRENT query. The
         // builder percent-encodes (so a `#tag`/`[k:v]` filter survives the URL
         // fragment delimiter) — the whole reason this exists, since a hand-typed
@@ -791,6 +798,8 @@ export class SeekerSearchModal extends Modal {
             new Notice(url, 8000);
         }
     }
+
+    private creatingNote = false;
 
     // The last query string emitted by the field — used by the cold-start
     // handler to tell whether a search is already pending.
@@ -1761,6 +1770,28 @@ export class SeekerSearchModal extends Modal {
             return;
         }
         this.close();
+    }
+
+    // Mod+N: a note named after the typed words (new-note.ts). The window closes only
+    // once the note exists, so a failure keeps the query.
+    private async createNoteFromQuery(): Promise<void> {
+        // A key repeat must not create a second "Untitled" note.
+        if (this.creatingNote) return;
+        this.creatingNote = true;
+        try {
+            const { file, untitled } = await findOrCreateNote(this.app, this.lastQuery);
+            this.close();
+            // rename:'all' selects the title, as Obsidian's own new note does.
+            await this.app.workspace.getLeaf(false).openFile(file, {
+                state: { mode: 'source' },
+                eState: untitled ? { rename: 'all' } : { focus: true },
+            });
+        } catch (e) {
+            new Notice(`Seeker: could not create the note. ${e instanceof Error ? e.message : String(e)}`);
+            void this.logger.appendError('new-note', e).catch(() => {});
+        } finally {
+            this.creatingNote = false;
+        }
     }
 
     // Record the current query into recent searches. Called on the two
