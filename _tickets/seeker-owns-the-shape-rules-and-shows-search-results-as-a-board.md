@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-26T22:17:12Z
 id: tid_2389_e
 title: "Seeker owns the shape rules and shows search results as a board"
-status: in_progress
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-26T21:37:15Z
-status_updated_iso: 2026-12-26T21:37:50Z
+status_updated_iso: 2026-12-26T22:17:12Z
 type: feature
 priority: 1
 assignee: CC_WITH-nickolaykondratyev
