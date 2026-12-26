@@ -4,12 +4,12 @@
 
 Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) search with classic keyword search, so it finds buried notes in large, messy vaults. Everything runs inside Obsidian on your device: no API keys, no servers, and your notes never leave your machine.
 
-![Seeker search with the result map](https://raw.githubusercontent.com/nickolay-kondratyev/Obsidian-Seeker/main/docs/images/search-result-map.png)
+![Seeker search with the results board](https://raw.githubusercontent.com/nickolay-kondratyev/Obsidian-Seeker/main/docs/images/search-results-board.png)
 
 ## Features
 
 - **Hybrid search** — semantic + keyword ranking, tuned and evaluated for relevance on vaults of tens of thousands of notes.
-- **Result map** (desktop) — your results drawn as a map beside the list: nearer the centre means more relevant, same colour means the notes are alike. See [below](#result-map).
+- **Results board** (desktop) — your results as colored tiles beside the list: green for notes you opened or changed just now, blue for older ones, with shapes for their tags. See [below](#results-board).
 - **Similar notes** panel — the notes most like the one you are reading, as a map plus a ranked list. See [below](#similar-notes).
 - **Inline filters** with autosuggestions — narrow by tag, folder, property, date or folder note right in the search box. No syntax to learn: click the search icon to pick a filter from a menu. See [below](#filters).
 - **Direct matches and simple search** — pin notes by a frontmatter id, and list every note that mentions a ticket id without loading the embedding model. See [below](#direct-matches-and-simple-search).
@@ -74,16 +74,35 @@ With the mouse: click opens, `Cmd/Ctrl`-click opens in a new tab, `Shift`-click 
 
 On desktop, drag the top edge of the search window to move it, or its sides, bottom or bottom corners to resize it. It reopens the way you left it on that device. To go back to the default, double-click the top edge or use **Settings → Display → Reset window**.
 
-## Result map
+## Results board
 
-On desktop, the search window shows your results as a map next to the list:
+On desktop, the search window shows a board next to the list, with one tile per result in the same order:
 
-- **Nearer the centre = more relevant** to your query.
-- **Same colour = alike** — notes that cover the same topic are grouped by colour.
-- **Grey = not grouped** — a result unlike the others.
-- Lines connect notes that are similar to each other. Moving through the list highlights the matching node, and clicking a node opens it.
+- **Color = when you last touched the note**, that is, opened or changed it. Green: in the last 20 minutes. It then fades to blue, which means an hour ago or more.
+- **Shape = its tags**, such as a triangle for `#fail`. See [Shapes](#shapes).
+- Hover over a tile to select that result in the list. Click it to open the note.
 
-The map shows when the Obsidian window is wide enough, and hides when you make the search window narrow. Drag the divider to resize it, or use the tuning icon in the map's corner to adjust grouping and layout live. Turn it off under **Settings → Display → Show result map**.
+The board shows when the Obsidian window is wide enough, and hides when you make the search window narrow. Drag the divider to resize it, double-click the divider to reset it. Turn it off under **Settings → Display → Show results board**.
+
+### Shapes
+
+A note with one of these tags gets a shape on its tile:
+
+| Tags | Shape | Color |
+|---|---|---|
+| `#fail`, `#failure` | Triangle | Red |
+| `#decision` | Diamond | Orange |
+| `#wait` | Square | Dark blue |
+| `#important`, `#imp` | Circle | Black |
+| `#action` | Square | Lime |
+| `#stuck` | Hexagon | Red |
+| `#pinned` | Star | Pink |
+
+- **Several rules match?** The shapes are nested, and the first rule in the list is the outermost.
+- **Whole tags only**, in upper or lower case: `#wait` does not match `#waiting` or `#wait/reply`.
+- **Change them** under **Settings → Shapes**: tags, shape, color and order. Your changes show on the next search.
+
+The Ticket Explorer plugin can use the same rules. Other plugins can read them too: see the [API](https://github.com/nickolay-kondratyev/Obsidian-Seeker/blob/main/API.md).
 
 ## Similar notes
 
@@ -93,7 +112,6 @@ Run **Open similar notes** to open a side panel that follows the note you are re
 
 - **Instant** — it reuses the index Seeker already built; no extra model work.
 - **Two ways to compare** (tuning icon): **Best matching section** (default) finds notes that share a strong section with yours; **Whole note average** compares the notes as a whole.
-- Its map settings are separate from the search result map.
 - **Map only** — drag the line between the map and the list to resize them; drag it to the bottom (or untick **Show note list** under the tuning icon) to hide the list. Double-click the line to reset.
 - It only does work while the panel is visible.
 
@@ -163,7 +181,7 @@ Turn on **Simple search** for a rule to answer search queries that are only a ma
 
 All filters (`#tag`, `path:`, dates, `-term`, `filter:word`) still apply. With the toggle off, the same query runs hybrid search as before.
 
-While simple search is active, the search window shows a **Simple search** indicator (exact matches first, then mentions — no embedding model) and hides the result map so results use the full width. The map returns for other searches.
+While simple search is active, the search window shows a **Simple search** indicator (exact matches first, then mentions — no embedding model) and hides the results board so results use the full width. The board returns for other searches.
 
 ## Image OCR
 

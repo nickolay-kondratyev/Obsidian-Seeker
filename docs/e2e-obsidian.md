@@ -60,25 +60,24 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   `src/query-field.ts`): a command added in the manager appears in Obsidian's palette and
   opens Search with its filter as an active pill and an empty text field; typing straight
   away (no Space) adds words after the pill. Deleting the row removes the palette command.
-- **e2.** The desktop result map (`src/result-map-panel.ts` hosting `src/result-map-graph.ts`) draws one node per
-  result that has a stored vector (counted via `orchestrator.resultVectors`), and
-  ArrowDown moves the highlighted node from the 1st to the 2nd result. Needs the
-  harness window (1280px) to stay above `MIN_WINDOW_WIDTH_FOR_MAP_PX`.
-- **e2b.** The map shows from open (placeholder until results), so the query
-  field's left edge is the same at open and once the map is drawn — the modal
-  never re-widens mid-search.
-- **e2c.** Clicking the 2nd result's map node opens that note.
-- **e3.** The map's tuning popover (`src/result-map-tuning.ts`): links per note
-  0 re-draws with no edges and is saved to `data.json`, reset restores them, and
-  closing the popover returns focus to the query field.
-- **e4.** The list/map divider (`src/result-board/list-board-divider.ts`): dragging it left
-  re-lays the map out wider, keeps focus in the query field (ArrowDown still moves
-  the highlight), saves the list width, keeps it across a modal reopen, and a
+- **e2.** The results board (`src/result-board/`) shows one tile per result in list order,
+  and ArrowDown moves the ring from the 1st to the 2nd tile. Needs the harness window
+  (1280px) to stay above `MIN_WINDOW_WIDTH_FOR_BOARD_PX`.
+- **e2b.** The query field's left edge is the same at open and once the tiles show: the
+  modal never re-widens mid-search.
+- **e2c.** Clicking the 2nd tile opens that note.
+- **e3.** Hovering a tile selects its list row; a mouse that rests over the board does not
+  change the selection of the next search.
+- **e4.** The list/board divider (`src/result-board/list-board-divider.ts`): dragging it left
+  widens the board and its tiles use the room, keeps focus in the query field (ArrowDown
+  still moves the ring), saves the list width, keeps it across a modal reopen, and a
   double-click resets it (leaving the default split for later tests).
+- **e4b–e4d.** Notes with the tags of the shape rules: a tile shows its shapes, a rule edited in
+  the settings shows on the next search, and screenshots in both themes for a visual check.
 - **w1–w9.** The movable, resizable search window (`src/search-window-frame.ts`),
   with real mouse drags; each test resets the window and asserts on measured rects:
   - w1 move, reopen at the same place, double-click resets; w2 resize from the edges
-    and corners, the map re-lays out or hides, reopen at the same size;
+    and corners, the board follows or hides, reopen at the same size;
   - w3 over-drag in every direction stays on screen; w4 the smallest window fully
     shows a worst-case first row with the banner, the simple-search chip and the
     footer; w5 the filter menu is usable at that size;
