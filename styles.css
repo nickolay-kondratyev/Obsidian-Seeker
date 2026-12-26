@@ -1400,6 +1400,8 @@
 }
 /* The light edge: a dark shape would vanish on a cold (dark blue) tile. */
 .seeker-attention-marks {
+    /* A redraw replaces the shapes: a press on one would then lose its click. The tile takes it. */
+    pointer-events: none;
     overflow: visible;
     filter: drop-shadow(0 0 0.75px rgba(255, 255, 255, 0.9));
 }
