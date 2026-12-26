@@ -1168,6 +1168,21 @@ export class MultiFieldBM25 {
     get liveCount(): number { return this.idToIdx.size; }
     rowOf(id: string): number | undefined { return this.idToIdx.get(id); }
 
+    // Can this chunk's body hold ALL of `terms` (already processed, exact)? False is
+    // certain. A chunk missing from the postings (a persisted blob older than the
+    // chunk) cannot be judged, so it answers true.
+    contentTermFilter(terms: readonly string[]): (chunkId: string) => boolean {
+        const mini = this.mini;
+        if (!mini) return () => true;
+        const holding = new Set(mini.search(terms.join(' '), {
+            fields: ['content'],
+            combineWith: 'AND',
+            tokenize: text => text.split(' '),
+            processTerm: term => term,
+        }).map(hit => String(hit.id)));
+        return id => holding.has(id) || !mini.has(id);
+    }
+
     // Pending tombstone count (MiniSearch _dirtCount), via the same defensive
     // internals-reach as getQueryBound. 0 after a successful vacuum() — the
     // post-vacuum bound-exactness test asserts this. Returns 0 if internals are

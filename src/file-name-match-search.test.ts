@@ -444,7 +444,7 @@ describe('GIVEN the modal and a query with a filter', () => {
         vi.spyOn(s.orch, 'judgedFileNameMatches').mockRejectedValue(failure);
         const logged = vi.spyOn((h.modal as unknown as { logger: SeekerLogger }).logger, 'appendError');
         void h.modal.runSearch('tmp -draft');
-        await vi.waitFor(() => { expect(logged).toHaveBeenCalledWith('file-name-match:late', failure); });
+        await vi.waitFor(() => { expect(logged).toHaveBeenCalledWith('instant-results:late', failure); });
     });
 
     it('WHEN the listed match turns out to fail the filter once it can be judged THEN it is removed', async () => {

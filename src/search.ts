@@ -51,7 +51,8 @@ import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
 import { parseQuery, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
-import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey } from './direct-match';
+import { termsRequiredByMention } from './mention-prefilter';
+import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey, type DirectMatchRow } from './direct-match';
 import { filesNamed, leadingFileNameMatches } from './file-name-match';
 import { buildPassageTerms, passageWindow, type PassageTerm } from './passage';
 import { enumerateNumberPropertyNames } from './prop-types';
@@ -4154,12 +4155,40 @@ export class SearchOrchestrator {
     }
 
     // What the modal lists on the keystroke, ahead of the search: the notes of a
-    // tag-only query, else the exact file-name matches. null = cannot be judged now.
+    // tag-only query, the direct matches of a query with a rule word, else the exact
+    // file-name matches. null = cannot be judged now.
     instantResults(query: string, topK = 10): ScoredChunk[] | null {
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
         if (cleanedQuery === '' && filters?.tags) return this.instantTagResults(filters, filterCtx, topK);
+        const keys = this.directMatchKeysOf(cleanedQuery);
+        if (keys.length > 0) return this.instantDirectMatches(keys, filters, filterCtx, topK);
         return this.fileNameMatches(query);
+    }
+
+    // The instant results that needed a wait (cold frame, note text, last-opened times),
+    // judged by every filter. search() lists the same rows first.
+    async lateInstantResults(query: string, topK = 10): Promise<ScoredChunk[]> {
+        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
+        if (this.directMatchKeysOf(cleanedQuery).length === 0) return this.judgedFileNameMatches(query);
+        if (filters?.openedAfter) await this.refreshOpenHistory();
+        return (await this.directMatchResults(query, [])).slice(0, topK);
+    }
+
+    private directMatchKeysOf(cleanedQuery: string): DirectMatchKey[] {
+        return directMatchKeys(cleanedQuery, compileDirectMatchRules(this.settings.directMatchRules));
+    }
+
+    // The direct matches search() pins, in the same order, without snippets (they need
+    // I/O). Reads the last frame even while a delta runs, like instantTagResults.
+    private instantDirectMatches(keys: DirectMatchKey[], filters: QueryFilters | null, filterCtx: FilterContext, topK: number): ScoredChunk[] | null {
+        const frame = this.frameCache;
+        if (!frame || (filters && filtersNeedNoteText(filters))) return null;
+        return selectPins(frame, keys, filters, filterCtx)
+            .map(({ row, key }) => ({ chunk: frame.orderedChunks[row], key }))
+            .filter(({ chunk }) => this.liveModifiedMs(chunk.note_path) !== undefined)
+            .slice(0, topK)
+            .map(({ chunk, key }) => ({ ...unscoredResult(chunk), directMatch: key }));
     }
 
     // The rows search() gives a tag-only query, without snippets (they need I/O).
@@ -4191,7 +4220,7 @@ export class SearchOrchestrator {
             return mayPassLater ? null : fileNameResults(passing);
         }
         if (!frame || filtersNeedNoteText(filters)) return null;
-        const rows = selectionRowsOf(frame, files);
+        const rows = selectionRowsOf(frame, new Set(files.map(f => f.path)));
         const mask = buildSelectionMask(rows.orderedChunks, rows.validRows, rows.tombstoneCount, compileMatcher(filters, filterCtx));
         return fileNameResults(filesWithSelectedRow(files, rows, mask));
     }
@@ -4206,7 +4235,7 @@ export class SearchOrchestrator {
         if (filtersNeedNoIndex(filters)) return fileNameResults(filesPassingWithoutIndex(files, filters, filterCtx));
         const frame = await this.ensureFrame();
         if (!frame) return [];
-        const rows = selectionRowsOf(frame, files);
+        const rows = selectionRowsOf(frame, new Set(files.map(f => f.path)));
         return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx)));
     }
 
@@ -4230,7 +4259,7 @@ export class SearchOrchestrator {
     private fileNameCandidates(query: string): { files: TFile[]; filters: QueryFilters | null; filterCtx: FilterContext } {
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
-        const ruleDecides = directMatchKeys(cleanedQuery, compileDirectMatchRules(this.settings.directMatchRules)).length > 0;
+        const ruleDecides = this.directMatchKeysOf(cleanedQuery).length > 0;
         const files = cleanedQuery === '' || ruleDecides ? []
             : filesNamed(this.indexableFiles(), cleanedQuery, this.app.vault.getName()).filter(f => this.shouldIndex(f.path));
         return { files, filters, filterCtx };
@@ -4299,15 +4328,20 @@ export class SearchOrchestrator {
         for (let i = 0; i < orderedChunks.length; i++) {
             if (!mask || mask[i]) eligibleRows.push(i);
         }
-        // Bodies are not resident (frame-lite): scan them in batches so the whole
-        // corpus is never held in memory at once. Paid ONLY on simple-search
-        // queries. Remembers both the queried id and the chunk that mentions it,
+        // Bodies are not resident (frame-lite), and reading them all is what makes this
+        // search slow: read only those the BM25 index cannot rule out (all of them while
+        // it is cold), in batches so the whole corpus is never in memory at once.
+        // Titles and properties are resident and checked for every row. Remembers both the queried id and the chunk that mentions it,
         // so the awaiting result row shows text that actually contains the id
         // (and a multi-id query prefers mentionKeys order over frame row order).
+        const mayMention = this.bodyMentionFilter(orderedChunks, mentionKeys);
         const mentionByPath = new Map<string, { value: string; chunk: ChunkMeta; keyIndex: number }>();
         for (let start = 0; start < eligibleRows.length; start += SIMPLE_SEARCH_BODY_BATCH) {
             const batchRows = eligibleRows.slice(start, start + SIMPLE_SEARCH_BODY_BATCH);
-            const bodyMap = await this.store.getBodiesMap(batchRows.map(i => orderedIds[i]));
+            const bodyMap = await this.store.getBodiesMap(batchRows
+                .filter(i => !pinnedPaths.has(orderedChunks[i].note_path ?? ''))
+                .map(i => orderedIds[i])
+                .filter(mayMention));
             for (const i of batchRows) {
                 const chunk = orderedChunks[i];
                 const path = chunk.note_path ?? '';
@@ -4366,6 +4400,21 @@ export class SearchOrchestrator {
         return { results, entry };
     }
 
+    // False for a chunk whose body certainly mentions none of the ids. Never builds the
+    // BM25 index: that costs more than the reads it saves.
+    private bodyMentionFilter(orderedChunks: ChunkMeta[], keys: readonly DirectMatchKey[]): (chunkId: string) => boolean {
+        const everyBody = () => true;
+        const index = this.bm25Cache;
+        if (!index || !this.bm25CacheValid(orderedChunks)) return everyBody;
+        const filters: Array<(chunkId: string) => boolean> = [];
+        for (const { value } of keys) {
+            const terms = termsRequiredByMention(value);
+            if (!terms) return everyBody;
+            filters.push(index.contentTermFilter(terms));
+        }
+        return id => filters.some(mayHold => mayHold(id));
+    }
+
     // Notes pinned by the user's direct-match rules for this query, marked with
     // `directMatch`. Matches query WORDS of the operator-free text against the
     // frame's indexed frontmatter (chunk metadata.properties) — no index change.
@@ -4373,17 +4422,20 @@ export class SearchOrchestrator {
     // hybrid search also returned reuses that row (its best chunk + snippet);
     // otherwise its first chunk is hydrated with honest zero scores.
     private async directMatchResults(query: string, hybridResults: readonly ScoredChunk[]): Promise<ScoredChunk[]> {
-        const rules = compileDirectMatchRules(this.settings.directMatchRules);
-        if (rules.length === 0) return [];
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
-        const keys = directMatchKeys(cleanedQuery, rules);
+        const keys = this.directMatchKeysOf(cleanedQuery);
         if (keys.length === 0) return [];
         const frame = await this.ensureFrame();
         if (!frame) return [];
 
-        const mask = await this.querySelectionMask(frame, filters, filterCtx);
-        const rows = selectDirectMatchRows(frame.orderedChunks, keys, row => !mask || mask[row]);
+        let rows = selectPins(frame, keys, filters, filterCtx);
+        if (rows.length > 0 && filters && filtersNeedNoteText(filters)) {
+            // Text filters judge whole notes: read the text of the pinned notes only.
+            const noteRows = selectionRowsOf(frame, new Set(rows.map(r => frame.orderedChunks[r.row].note_path)));
+            const passing = pathsWithSelectedRow(noteRows, await this.querySelectionMask(noteRows, filters, filterCtx));
+            rows = rows.filter(r => passing.has(frame.orderedChunks[r.row].note_path));
+        }
         const hybridByPath = new Map(hybridResults.map(r => [r.note_path, r]));
         const pinned: ScoredChunk[] = [];
         const toHydrate: ScoredChunk[] = [];
@@ -5865,10 +5917,17 @@ function fileNameResults(eligible: readonly TFile[]): ScoredChunk[] {
 // The part of the resident frame that decides whether a row may be selected.
 type SelectionRows = Pick<ResidentFrame, 'orderedChunks' | 'orderedIds' | 'validRows' | 'tombstoneCount'>;
 
-// The frame's rows of just these files. One pass over the frame, and only for a query
-// that names a file: a path → rows index is not worth its upkeep (measured: under 1 ms at 50k chunks).
-function selectionRowsOf(frame: ResidentFrame, files: readonly TFile[]): SelectionRows {
-    const paths = new Set(files.map(f => f.path));
+// The direct-match rows that pass the filters on note metadata (not `-term` /
+// `filter:word`, which need note text).
+function selectPins(frame: SelectionRows, keys: readonly DirectMatchKey[], filters: QueryFilters | null, filterCtx: FilterContext): DirectMatchRow[] {
+    const mask = buildSelectionMask(frame.orderedChunks, frame.validRows, frame.tombstoneCount,
+        filters ? compileMatcher(filters, filterCtx) : null);
+    return selectDirectMatchRows(frame.orderedChunks, keys, row => !mask || mask[row]);
+}
+
+// The frame's rows of just these notes. One pass over the frame, and only for a query
+// that names a file or pins a note: a path → rows index is not worth its upkeep (measured: under 1 ms at 50k chunks).
+function selectionRowsOf(frame: ResidentFrame, paths: ReadonlySet<string>): SelectionRows {
     const rows: SelectionRows = { orderedChunks: [], orderedIds: [], validRows: [], tombstoneCount: 0 };
     frame.orderedChunks.forEach((chunk, i) => {
         if (!paths.has(chunk.note_path)) return;
@@ -5890,8 +5949,12 @@ function filesPassingWithoutIndex(files: readonly TFile[], filters: QueryFilters
 // A file passes when at least one of its rows is selected, as in the ranked results.
 // A file without rows (not indexed) cannot be judged, so it does not pass.
 function filesWithSelectedRow(files: readonly TFile[], rows: SelectionRows, mask: boolean[] | undefined): TFile[] {
-    const passing = new Set(rows.orderedChunks.filter((_, i) => !mask || mask[i]).map(c => c.note_path));
+    const passing = pathsWithSelectedRow(rows, mask);
     return files.filter(f => passing.has(f.path));
+}
+
+function pathsWithSelectedRow(rows: SelectionRows, mask: boolean[] | undefined): Set<string> {
+    return new Set(rows.orderedChunks.filter((_, i) => !mask || mask[i]).map(c => c.note_path));
 }
 
 // Per-row selection mask = live rows (validRows) AND the optional inline-filter

@@ -153,7 +153,7 @@ It works with filters too: `opened-after:7d tmp` lists `tmp.md` only if it passe
 
 ## Direct matches and simple search
 
-Under **Settings → Seeker → Direct matches** you can give Seeker a pattern for an id used in your notes. The default rule matches ticket ids such as `tid_724_e` against the note's `id` property: searching `tid_724_e` shows the note with `id: tid_724_e` first, marked **Direct match**, above the normal hybrid results.
+Under **Settings → Seeker → Direct matches** you can give Seeker a pattern for an id used in your notes. The default rule matches ticket ids such as `tid_724_e` against the note's `id` property: searching `tid_724_e` shows the note with `id: tid_724_e` first, marked **Direct match**, above the normal hybrid results. It is listed as soon as you type the id; the other results follow.
 
 Turn on **Simple search** for a rule to answer search queries that are only a matching id, plus optional filters (`tid_724_e`, `tid_724_e #action`, `tid_724_e path:"Work/*"`), without loading the embedding model — it works on a cold start, offline, or after a failed model load. Simple search shows:
 

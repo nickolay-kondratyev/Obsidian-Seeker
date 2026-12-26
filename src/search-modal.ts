@@ -899,6 +899,7 @@ export class SeekerSearchModal extends Modal {
         this.lastQuery = query;
         // Indicator + map suppression follow the query as soon as it is typed, not
         // only after the debounce; blank queries clear them.
+        const wasSimpleSearch = this.simpleSearchActive;
         this.syncSimpleSearchView(query);
         // The user is typing → still an active session; (re)arm the settle debounce
         // so catch-up only drains once they pause. Covers both real and cleared
@@ -929,11 +930,14 @@ export class SeekerSearchModal extends Modal {
             this.renderSkeleton();
         }
         const run = () => { void this.runSearch(query.trim()); };
-        if (immediate) run();
+        // A just completed id (`tid_724_e`) searches at once: it needs no model. Typing on
+        // after it is debounced as usual.
+        const idCompleted = this.simpleSearchActive && !wasSimpleSearch;
+        if (immediate || idCompleted) run();
         else this.timer = window.setTimeout(run, DEBOUNCE_MS);
     }
 
-    // The instant results (file-name matches, or a tag-only query's notes) ahead of the
+    // The instant results (file-name or direct matches, or a tag-only query's notes) ahead of the
     // search. Not over the complete results of the same query (a trailing space re-emits
     // it): that would shrink the list to these rows and lose the row the user selected.
     private showEarlyResults(query: string): boolean {
@@ -960,16 +964,16 @@ export class SeekerSearchModal extends Modal {
         return true;
     }
 
-    // Matches whose filters could not be judged on the keystroke: list them as soon as
-    // they are, ahead of the model load and the search, which take longer.
-    private async showLateFileNameMatches(query: string): Promise<void> {
-        if (this.orchestrator.fileNameMatches(query) !== null) return;
+    // File-name and direct matches that could not be judged on the keystroke: list them as
+    // soon as they are, ahead of the model load and the search, which take longer.
+    private async showLateInstantResults(query: string): Promise<void> {
+        if (this.orchestrator.instantResults(query, MAX_RESULTS) !== null) return;
         let matches: ScoredChunk[];
         try {
-            matches = await this.orchestrator.judgedFileNameMatches(query);
+            matches = await this.orchestrator.lateInstantResults(query, MAX_RESULTS);
         } catch (e) {
             // Logged here: no search follows when the model fails to load.
-            void this.logger.appendError('file-name-match:late', e).catch(() => {});
+            void this.logger.appendError('instant-results:late', e).catch(() => {});
             return;
         }
         // The typed query, not the search id: that changes only after the debounce.
@@ -1018,7 +1022,7 @@ export class SeekerSearchModal extends Modal {
         const modelFree = this.orchestrator.isModelFreeQuery(query);
 
         this.searchStatus = SEARCHING_REST_STATUS;
-        void this.showLateFileNameMatches(query);
+        void this.showLateInstantResults(query);
 
         // Cold-start gate. On the warm path `modelReady` is true and we skip
         // straight to "Searching…". On the cold path we show a distinct status
