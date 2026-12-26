@@ -33,6 +33,7 @@ import { ImageResultOpener, referrersOf, embedLineFor, type ImageOpenTarget } fr
 import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
 import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
+import { noteTitle } from './note-title';
 import { pointerMoved } from './pointer-moved';
 import { SearchWindowFrame } from './search-window-frame';
 import type { SearchWindowStore } from './search-window-geometry';
@@ -138,15 +139,6 @@ function fmtCreated(iso: string | null): string {
     const mo = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${y}-${mo}-${day}`;
-}
-
-// The note's display title: the file basename without extension. Deliberately
-// NOT chunk.title — that's the hierarchical "Note > H1 > H2" embed string (with
-// aliases appended); the heading part is shown separately as the breadcrumb.
-// Shared with the similar-notes panel (similar-notes-view.ts).
-export function noteTitle(notePath: string): string {
-    const base = notePath.split('/').pop() ?? notePath;
-    return base.replace(/\.md$/i, '');
 }
 
 // Wrap every query-term hit in the RENDERED snippet in a <mark>. Runs on the
