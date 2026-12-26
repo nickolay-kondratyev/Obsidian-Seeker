@@ -1276,7 +1276,7 @@
  * The graph (`.seeker-map` and its `.seeker-map-*` parts, result-map-graph.ts)
  * is host-agnostic: its rules below must not assume the search modal. Modal
  * layout (the row, the widths) is scoped to `.seeker-modal` / `.seeker-body`;
- * the divider (`.seeker-map-divider`) is only ever built by result-map-panel.ts,
+ * the divider (`.seeker-board-divider`) is only ever built by result-map-panel.ts,
  * the graph's modal host.
  *
  * Only built on desktop with the Show result map setting on; then the list and
@@ -1286,7 +1286,7 @@
  * so the query field never jumps sideways. A narrower window keeps today's
  * min(640px, 94vw). The list keeps its own width
  * (--seeker-list-width: 640px by default, set by dragging the divider —
- * result-map-divider.ts) and the map takes ALL the extra width. The 1600px cap
+ * list-board-divider.ts) and the map takes ALL the extra width. The 1600px cap
  * keeps an ultra-wide window from stretching the graph into a thin band.
  * MIN_WINDOW_WIDTH_FOR_MAP_PX (result-map-panel.ts) derives from the 94vw. */
 .seeker-modal.seeker-has-map.modal {
@@ -1304,7 +1304,7 @@
 }
 /* While the map shows, the list holds the dragged width; on a window too narrow
    for it, it shrinks down to its minimum before the map does. The --seeker-*-width
-   variables are set on .seeker-body by result-map-divider.ts (the one source of
+   variables are set on .seeker-body by list-board-divider.ts (the one source of
    the minimums). Map-less, the list fills the row as before. */
 .seeker-modal.seeker-has-map .seeker-body > .seeker-results {
     flex: 0 1 var(--seeker-list-width, 640px);
@@ -1337,7 +1337,7 @@
 /* The map's share of the modal's list + map row. */
 .seeker-body > .seeker-map {
     flex: 1 1 0;
-    min-width: var(--seeker-map-min-width, 320px);
+    min-width: var(--seeker-board-min-width, 320px);
     border-left: 1px solid var(--background-modifier-border);
 }
 
@@ -1355,7 +1355,7 @@
 /* The list/map divider: an invisible 8px grab strip over the map's left border.
    Inside the map (not between the two) so it never covers the list's scrollbar.
    Hover / drag paints the border in the accent colour. */
-.seeker-map-divider {
+.seeker-board-divider {
     position: absolute;
     top: 0;
     bottom: 0;
@@ -1366,7 +1366,7 @@
     cursor: col-resize;
     touch-action: none;
 }
-.seeker-map-divider::before {
+.seeker-board-divider::before {
     content: "";
     position: absolute;
     top: 0;
@@ -1376,8 +1376,8 @@
     background: transparent;
     transition: background-color 120ms ease;
 }
-.seeker-map-divider:hover::before,
-.seeker-map-divider.is-dragging::before {
+.seeker-board-divider:hover::before,
+.seeker-board-divider.is-dragging::before {
     background: var(--interactive-accent);
 }
 
@@ -2165,7 +2165,7 @@
 }
 
 /* The graph/list divider: an invisible 8px grab strip over the graph's bottom
-   border. Inside the graph (like the modal's .seeker-map-divider) so it never
+   border. Inside the graph (like the modal's .seeker-board-divider) so it never
    covers the list's scrollbar, sits on the panel's bottom edge with the list
    hidden, and hides with the graph. No z-index: it paints over the canvas (later
    in the DOM) but under the tuning popover (z-index 1), which can reach the

@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { migrateSettings, settingsFromPersisted, DEFAULT_SETTINGS, type SeekerSettings } from './types';
-import { DEFAULT_LIST_WIDTH_PX } from './result-map-divider';
+import { DEFAULT_LIST_WIDTH_PX } from './result-board/list-board-divider';
 import { DEFAULT_CLUSTER_GRAPH_OPTIONS, type ClusterGraphOptions } from './result-cluster-model';
 import type { SimilarityMode } from './similar-notes';
 import { DEFAULT_ATTENTION_MARKERS } from './attention-markers/attention-marker';

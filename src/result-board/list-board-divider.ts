@@ -18,13 +18,13 @@ export const DEFAULT_LIST_WIDTH_PX = 640;
 // Below this the result rows truncate titles to a few words.
 export const MIN_LIST_WIDTH_PX = 400;
 // Below this the graph is too cramped to tell groups apart.
-export const MIN_MAP_WIDTH_PX = 320;
+export const MIN_BOARD_WIDTH_PX = 320;
 
 // The list width a drag may set inside a row `bodyWidthPx` wide: the list keeps
-// MIN_LIST_WIDTH_PX and the map MIN_MAP_WIDTH_PX. If the row cannot fit both, the
+// MIN_LIST_WIDTH_PX and the map MIN_BOARD_WIDTH_PX. If the row cannot fit both, the
 // list's minimum wins (the CSS min-widths decide the overflow, not this).
 export function clampListWidth(desiredPx: number, bodyWidthPx: number): number {
-    const max = bodyWidthPx - MIN_MAP_WIDTH_PX;
+    const max = bodyWidthPx - MIN_BOARD_WIDTH_PX;
     return Math.round(Math.max(MIN_LIST_WIDTH_PX, Math.min(desiredPx, max)));
 }
 
@@ -38,7 +38,7 @@ export function listWidthFromPersisted(persisted: unknown): number {
     return Math.round(persisted);
 }
 
-export interface ListMapDividerDeps {
+export interface ListBoardDividerDeps {
     // The saved list width (SeekerSettings.resultMapListWidthPx).
     listWidth(): number;
     // A drag (or reset) settled on a new width: keep it in memory, save it, re-lay out.
@@ -55,16 +55,16 @@ interface DividerDrag {
     width: number;
 }
 
-export class ListMapDivider {
+export class ListBoardDivider {
     readonly el: HTMLElement;
     // The drag in progress; null when idle.
     private drag: DividerDrag | null = null;
 
-    // `mapEl` holds the handle on its left edge; `bodyEl` is the list + map row,
+    // `boardEl` holds the handle on its left edge; `bodyEl` is the list + map row,
     // which carries the CSS variables the split reads.
-    constructor(private readonly mapEl: HTMLElement, private readonly bodyEl: HTMLElement, private readonly deps: ListMapDividerDeps) {
-        this.el = mapEl.createDiv({
-            cls: 'seeker-map-divider',
+    constructor(private readonly boardEl: HTMLElement, private readonly bodyEl: HTMLElement, private readonly deps: ListBoardDividerDeps) {
+        this.el = boardEl.createDiv({
+            cls: 'seeker-board-divider',
             attr: {
                 role: 'separator',
                 'aria-orientation': 'vertical',
@@ -74,7 +74,7 @@ export class ListMapDivider {
         });
         // One source for the minimums: the CSS min-widths read these.
         bodyEl.style.setProperty('--seeker-list-min-width', `${MIN_LIST_WIDTH_PX}px`);
-        bodyEl.style.setProperty('--seeker-map-min-width', `${MIN_MAP_WIDTH_PX}px`);
+        bodyEl.style.setProperty('--seeker-board-min-width', `${MIN_BOARD_WIDTH_PX}px`);
         this.apply(deps.listWidth());
         this.el.addEventListener('pointerdown', e => this.start(e));
         this.el.addEventListener('pointermove', e => this.move(e));
@@ -91,7 +91,7 @@ export class ListMapDivider {
     // The list's rendered width: what the user sees, which the CSS may have
     // shrunk below the saved value on a smaller window.
     private renderedListWidth(): number {
-        return this.bodyEl.clientWidth - this.mapEl.offsetWidth;
+        return this.bodyEl.clientWidth - this.boardEl.offsetWidth;
     }
 
     private start(e: PointerEvent): void {

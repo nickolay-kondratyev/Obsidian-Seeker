@@ -4,7 +4,7 @@
 import type { AdapterClass } from './gpu-adapter';
 import type { AdapterSummary } from './gpu-adapter';
 import { DEFAULT_CLUSTER_GRAPH_OPTIONS, completeClusterGraphOptions, type ClusterGraphOptions } from './result-cluster-model';
-import { DEFAULT_LIST_WIDTH_PX, listWidthFromPersisted } from './result-map-divider';
+import { DEFAULT_LIST_WIDTH_PX, listWidthFromPersisted } from './result-board/list-board-divider';
 import { DEFAULT_ATTENTION_MARKERS, attentionMarkersFromPersisted, type AttentionMarker } from './attention-markers/attention-marker';
 import { DEFAULT_SIMILARITY_MODE, isSimilarityMode, type SimilarityMode } from './similar-notes';
 import { DEFAULT_LIST_SHARE, listShareFromPersisted } from './similar-notes-split';
@@ -662,7 +662,7 @@ export interface SeekerSettings {
     resultMapTuning: ClusterGraphOptions;
 
     // The result list's width beside the map, set by dragging the list/map divider
-    // (result-map-divider.ts). The LIST's width, not the map's: the map takes the
+    // (list-board-divider.ts). The LIST's width, not the map's: the map takes the
     // rest of the wider modal, so the default keeps today's 640px list. Synced like
     // every setting; a value saved on a wider monitor is clamped per window by the
     // CSS min-widths. Repaired by settingsFromPersisted (listWidthFromPersisted).

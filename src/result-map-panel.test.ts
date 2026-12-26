@@ -12,7 +12,7 @@ import {
     resultMapFits,
     resultMapHasGraph,
 } from './result-map-panel';
-import { DEFAULT_LIST_WIDTH_PX } from './result-map-divider';
+import { DEFAULT_LIST_WIDTH_PX } from './result-board/list-board-divider';
 import { MIN_VECTORS_FOR_GRAPH } from './result-cluster-model';
 
 describe('resultMapAvailable', () => {

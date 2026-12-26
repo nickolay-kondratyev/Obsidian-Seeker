@@ -188,7 +188,7 @@ export class SearchWindowFrame {
 
     private start(e: PointerEvent, handleEl: HTMLElement, edges: ResizeEdges | null): void {
         if (e.button !== 0 || this.drag) return;
-        // Keeps focus in the query field, as on the map divider (result-map-divider.ts).
+        // Keeps focus in the query field, as on the map divider (list-board-divider.ts).
         e.preventDefault();
         handleEl.setPointerCapture(e.pointerId);
         handleEl.addClass(DRAGGING_CLASS);

@@ -33,6 +33,7 @@ import { ImageResultOpener, referrersOf, embedLineFor, type ImageOpenTarget } fr
 import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
 import { isMobilePlatform } from './platform';
 import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
+import { pointerMoved } from './pointer-moved';
 import { SearchWindowFrame } from './search-window-frame';
 import type { SearchWindowStore } from './search-window-geometry';
 import { formatLocalIsoWithOffset } from './local-iso-time';
@@ -235,11 +236,6 @@ interface SeekerResultRow {
     // The "in: <Note>" text last painted into `referrerEl` ('' = hidden), so an
     // unchanged referrer skips the repaint. Mirrors `lastCrumb`.
     lastReferrer: string;
-}
-
-// Chromium also sends a mousemove when content appears under a pointer that rests.
-function pointerMoved(e: MouseEvent): boolean {
-    return e.movementX !== 0 || e.movementY !== 0;
 }
 
 function sameFiles(a: readonly ScoredChunk[], b: readonly ScoredChunk[]): boolean {

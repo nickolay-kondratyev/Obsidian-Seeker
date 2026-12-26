@@ -4,7 +4,7 @@
 // result-map-graph.ts; this module is its MODAL host: it decides WHEN the map
 // shows (desktop, setting on, window wide enough, not suppressed by simple
 // search), widens the modal while it does, adds the list/map divider
-// (result-map-divider.ts), keeps focus in the query field, and re-lays out after
+// (list-board-divider.ts), keeps focus in the query field, and re-lays out after
 // a divider drag or window resize. Node index == result index == list row: the
 // modal owns the selection (its selectedIndex).
 //
@@ -24,7 +24,7 @@
 import type { ScoredChunk } from './types';
 import { MIN_VECTORS_FOR_GRAPH, type ClusterGraphOptions } from './result-cluster-model';
 import { ResultMapGraph, type ResultMapGraphCopy } from './result-map-graph';
-import { ListMapDivider } from './result-map-divider';
+import { ListBoardDivider } from './result-board/list-board-divider';
 
 // ── visibility ──────────────────────────────────────────────────────────────
 
@@ -166,7 +166,7 @@ export class ResultMapPanel {
         this.graph.el.addEventListener('mousedown', e => {
             if (!this.graph.takesPointerFocus(e.target)) e.preventDefault();
         });
-        new ListMapDivider(this.graph.el, parent, {
+        new ListBoardDivider(this.graph.el, parent, {
             listWidth: () => callbacks.listWidth(),
             commit: px => {
                 callbacks.setListWidth(px);

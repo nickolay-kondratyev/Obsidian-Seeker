@@ -10,7 +10,7 @@
 // again restores the share it had before.
 //
 // WHY-NOT re-lay out on every pointermove: same as the modal's divider
-// (result-map-divider.ts) — the force run (~20 ms) would stutter the drag. During
+// (list-board-divider.ts) — the force run (~20 ms) would stutter the drag. During
 // the drag only the CSS split moves; the host re-lays out once on release.
 //
 // Pure parts (drag decision, persisted-value repair) are exported for unit tests;

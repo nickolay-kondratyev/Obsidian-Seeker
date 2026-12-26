@@ -71,7 +71,7 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **e3.** The map's tuning popover (`src/result-map-tuning.ts`): links per note
   0 re-draws with no edges and is saved to `data.json`, reset restores them, and
   closing the popover returns focus to the query field.
-- **e4.** The list/map divider (`src/result-map-divider.ts`): dragging it left
+- **e4.** The list/map divider (`src/result-board/list-board-divider.ts`): dragging it left
   re-lays the map out wider, keeps focus in the query field (ArrowDown still moves
   the highlight), saves the list width, keeps it across a modal reopen, and a
   double-click resets it (leaving the default split for later tests).

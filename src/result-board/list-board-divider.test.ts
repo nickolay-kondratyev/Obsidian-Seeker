@@ -3,9 +3,9 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-    DEFAULT_LIST_WIDTH_PX, MIN_LIST_WIDTH_PX, MIN_MAP_WIDTH_PX,
+    DEFAULT_LIST_WIDTH_PX, MIN_LIST_WIDTH_PX, MIN_BOARD_WIDTH_PX,
     clampListWidth, listWidthFromPersisted,
-} from './result-map-divider';
+} from './list-board-divider';
 
 describe('clampListWidth', () => {
     // GIVEN a row wide enough for both minimums with room to spare
@@ -20,7 +20,7 @@ describe('clampListWidth', () => {
     });
 
     it('stops the list where the map would drop below its minimum', () => {
-        expect(clampListWidth(BODY_WIDTH, BODY_WIDTH)).toBe(BODY_WIDTH - MIN_MAP_WIDTH_PX);
+        expect(clampListWidth(BODY_WIDTH, BODY_WIDTH)).toBe(BODY_WIDTH - MIN_BOARD_WIDTH_PX);
     });
 
     it('rounds a sub-pixel pointer position to whole pixels', () => {
@@ -28,7 +28,7 @@ describe('clampListWidth', () => {
     });
 
     it('gives the list its minimum when the row cannot fit both minimums', () => {
-        expect(clampListWidth(500, MIN_LIST_WIDTH_PX + MIN_MAP_WIDTH_PX - 100)).toBe(MIN_LIST_WIDTH_PX);
+        expect(clampListWidth(500, MIN_LIST_WIDTH_PX + MIN_BOARD_WIDTH_PX - 100)).toBe(MIN_LIST_WIDTH_PX);
     });
 });
 

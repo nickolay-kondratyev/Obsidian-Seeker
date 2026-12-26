@@ -54,8 +54,8 @@ const SEEKER_DOM = {
 	mapTuneButton: ".seeker-map-tune",
 	mapNeighboursSlider: '.seeker-map-tuning input[data-option="neighbours"]',
 	mapTuningReset: ".seeker-map-tuning-reset",
-	/** `src/result-map-divider.ts`: the list/map drag handle; the panel's drawn SVG. */
-	mapDivider: ".seeker-map-divider",
+	/** `src/result-board/list-board-divider.ts`: the list/map drag handle; the panel's drawn SVG. */
+	mapDivider: ".seeker-board-divider",
 	mapSvg: ".seeker-map-svg",
 	/** `src/search-window-frame.ts`: the window's drag strip and resize handles. */
 	windowStrip: ".seeker-window-strip",
@@ -789,7 +789,7 @@ test("e3. result map tuning: changing links per note re-draws the edges, reset r
 /** How far e4 drags the divider left (widening the map). Small enough that the
  *  harness window's default list (640px) stays above the 400px list minimum. */
 const DIVIDER_DRAG_PX = 120;
-/** `DEFAULT_LIST_WIDTH_PX` in `src/result-map-divider.ts`. */
+/** `DEFAULT_LIST_WIDTH_PX` in `src/result-board/list-board-divider.ts`. */
 const DEFAULT_LIST_WIDTH_PX = 640;
 /** Sub-pixel modal widths (94vw) can round the split by a pixel either way. */
 const WIDTH_TOLERANCE_PX = 2;
