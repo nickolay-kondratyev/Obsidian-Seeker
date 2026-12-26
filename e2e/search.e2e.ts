@@ -320,7 +320,6 @@ test("e. Enter opens the top result", async () => {
 	await closeModal();
 });
 
-// #tech-debt:tid_2307_e the first typed keys can get lost: it does not wait for the editor focus.
 test("e0. Mod+N creates a note from the typed words and leaves the cursor in it", async () => {
 	const name = "seeker new note sanity";
 	await openModal();
@@ -330,6 +329,8 @@ test("e0. Mod+N creates a note from the typed words and leaves the cursor in it"
 	const activePath = () =>
 		page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path ?? null);
 	await expect.poll(activePath).toBe(`${name}.md`);
+	// Obsidian focuses the editor a moment after the file is active: keys typed before that get lost.
+	await expect(page.locator(".workspace-leaf.mod-active .cm-content")).toBeFocused();
 	// AND typing lands in the new note
 	await page.keyboard.type("typed after create");
 	await expect.poll(() => page.locator(".workspace-leaf.mod-active .cm-content").textContent()).toBe("typed after create");
