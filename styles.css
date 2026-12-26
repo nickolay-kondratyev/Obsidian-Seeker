@@ -709,8 +709,8 @@
     /* Named query container for the row's narrow-width layout (dates column). */
     container: seeker-results / inline-size;
 }
-/* Resting state: the results body is emptied (renderResting), so drop its padding too —
-   the modal collapses to just the query field + footer (and the banner slot, which has
+/* Resting state with no recent searches or files: the body is empty, so drop its padding
+   too — the modal collapses to just the query field + footer (and the banner slot, which has
    its own :empty collapse). Any painted state (results, "No notes match.", onboarding)
    refills the body and the padding returns. */
 .seeker-results:empty { padding: 0; }
@@ -1181,6 +1181,71 @@
 }
 .seeker-mobile .seeker-index-banner-btn { width: 100%; }
 
+/* Visit History hint (visit-history-hint.ts): a quiet icon at the end of the query row,
+   and the explanation it opens below the row. */
+.seeker-modal .seeker-visits-hint {
+    flex: 0 0 auto;
+    /* On the first text line, like the search glyph; the negative margin keeps the
+       larger hit area from making the row taller. */
+    --seeker-visits-hint-pad: 4px;
+    box-sizing: content-box;
+    width: 24px;
+    height: 24px;
+    padding: var(--seeker-visits-hint-pad);
+    margin: calc(-1 * var(--seeker-visits-hint-pad));
+    color: var(--text-faint);
+}
+.seeker-modal .seeker-visits-hint:hover,
+.seeker-modal .seeker-visits-hint[aria-expanded="true"] {
+    color: var(--text-normal);
+}
+.seeker-modal .seeker-visits-hint:focus-visible {
+    box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+.seeker-visits-hint svg {
+    width: 16px;
+    height: 16px;
+}
+/* Touch: a finger-sized (24 + 2 × 10 = 44px) target. */
+.seeker-modal.seeker-mobile .seeker-visits-hint {
+    --seeker-visits-hint-pad: 10px;
+    /* Keeps the target clear of Obsidian's larger close button. */
+    margin-inline-end: 4px;
+}
+.seeker-visits-slot {
+    flex: 0 0 auto;
+}
+.seeker-visits-slot:empty {
+    display: none;
+}
+/* Above the keyboard the room can be less than the explanation: it scrolls, so its
+   buttons stay reachable. 52px = the one-line query row. */
+.seeker-modal.seeker-mobile .seeker-visits-slot {
+    max-height: calc(var(--seeker-vvh, 100vh) - var(--seeker-top) - 52px);
+    overflow-y: auto;
+}
+.seeker-visits-panel {
+    padding: 12px 16px 14px;
+    border-bottom: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.5;
+}
+.seeker-visits-panel-title {
+    color: var(--text-normal);
+    font-weight: 600;
+}
+.seeker-visits-panel p {
+    max-width: 70ch;
+    margin: 6px 0 0;
+}
+.seeker-visits-panel-buttons {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+}
+
 /* Simple-search indicator: shown under the query field only while the current
    query is answered without the embedding model (exact matches first, then
    mentions). A compact accent strip — unmistakable, but not a warning banner. */
@@ -1257,12 +1322,12 @@
     min-height: min(440px, 56vh);
 }
 
-/* In a moved or resized window that floor is only a wish: a zero-width spacer asks
+/* In a moved or resized window, or below the Visit History explanation, that floor is only a wish: a zero-width spacer asks
    for it, but the row still shrinks to the room there is, so the footer stays visible. */
-.seeker-modal.seeker-has-map.is-placed .seeker-body {
+.seeker-modal.seeker-has-map:is(.is-placed, :has(.seeker-visits-panel)) .seeker-body {
     min-height: 0;
 }
-.seeker-modal.seeker-has-map.is-placed:not(.is-height-set) .seeker-body::before {
+.seeker-modal.seeker-has-map:is(.is-placed, :has(.seeker-visits-panel)):not(.is-height-set) .seeker-body::before {
     content: "";
     flex: none;
     width: 0;

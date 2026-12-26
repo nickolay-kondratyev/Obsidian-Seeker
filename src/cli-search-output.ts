@@ -11,6 +11,9 @@
 // rows that carry `directMatch`, `mention` or `fileNameMatch` by `score`.
 // `fileNameMatch: true` marks a file whose name or path is exactly the query, pinned first.
 
+// `notice` (text: last line; JSON: `notice`, absent when there is none) says why the
+// results can be incomplete.
+
 import type { ScoredChunk } from './types';
 import { directMatchLabel, mentionLabel } from './direct-match';
 import { FILE_NAME_MATCH_LABEL } from './file-name-match';
@@ -24,7 +27,7 @@ const COL_GAP = '  ';
 const INDENT = ' '.repeat(RANK_COL_WIDTH + COL_GAP.length + SCORE_COL_WIDTH + COL_GAP.length);
 const EXCERPT_MAX_CHARS = 160;
 
-export function cliSearchJson(results: readonly ScoredChunk[], query: string): string {
+export function cliSearchJson(results: readonly ScoredChunk[], query: string, notice?: string): string {
     const mapped = results.map(r => {
         const base: Record<string, unknown> = {
             path: r.note_path,
@@ -39,14 +42,15 @@ export function cliSearchJson(results: readonly ScoredChunk[], query: string): s
         if (r.mention) base.mention = r.mention;
         return base;
     });
-    return JSON.stringify({ results: mapped, query, count: mapped.length });
+    return JSON.stringify({ results: mapped, query, count: mapped.length, notice });
 }
 
 // Minified single-line JSON wraps into an unreadable wall in a terminal. The
 // readable form emits real newlines — one record per block: "rank  score  path",
 // with the continuation lines indented to align beneath the path.
-export function cliSearchText(results: readonly ScoredChunk[], query: string): string {
-    if (results.length === 0) return `Seeker · "${query}" · no results`;
+export function cliSearchText(results: readonly ScoredChunk[], query: string, notice?: string): string {
+    const ending = notice ? `\n\n${notice}` : '';
+    if (results.length === 0) return `Seeker · "${query}" · no results${ending}`;
     const lines: string[] = [
         `Seeker · "${query}" · ${results.length} result${results.length === 1 ? '' : 's'}`,
         '',
@@ -63,5 +67,5 @@ export function cliSearchText(results: readonly ScoredChunk[], query: string): s
         if (excerpt) lines.push(`${INDENT}${excerpt.length > EXCERPT_MAX_CHARS ? excerpt.slice(0, EXCERPT_MAX_CHARS - 1) + '…' : excerpt}`);
         lines.push('');
     });
-    return lines.join('\n').replace(/\n+$/, '');
+    return lines.join('\n').replace(/\n+$/, '') + ending;
 }

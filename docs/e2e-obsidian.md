@@ -112,6 +112,10 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **e1g.** A click on another word-filter pill moves the edit there; a click on the edited pill's label keeps it.
 - **e1h.** A Space that arrives only as an input event (Android keyboards) leaves the pill too.
 - **e1i.** A long phrase in the pill wraps; the search window does not scroll sideways.
+- **e9.** Blank search box, against a stand-in Visit History plugin: a file is selected at
+  open even under a resting pointer; the icon opens its explanation by keyboard and click,
+  Escape closes only that, the footer stays visible; when the plugin starts, its files lead,
+  the icon goes, and Enter opens the last visited one.
 - **e8.** File-name match while the search is blocked: typing `opened-after:7d tmp` shows one
   filter pill, the note with its "File name match" badge, the "Searching the rest…" line,
   and no recent searches.
@@ -140,6 +144,7 @@ note" signal):
 | Ranking of all curated queries | `e2e/retrieval.e2e.test.ts` (`npm run test:e2e:retrieval`) |
 | Date presets and `after:` / `before:` results | `src/query-field.test.ts`, `src/date-filter.test.ts` |
 | `opened-after:` results | `src/opened-filter.test.ts` |
+| Blank search box, `opened-after:` with and without Visit History | `src/recent-files-list.test.ts` |
 | Folder notes, properties, file type, folder words and aliases, `-term`, `filter:word` | `src/inline-filters-search.test.ts` |
 | Saving, renaming and deleting custom commands | `src/custom-search-commands-wiring.test.ts` |
 | Badge, date and "no match" text; loading placeholders | `src/search-result-row.test.ts` |

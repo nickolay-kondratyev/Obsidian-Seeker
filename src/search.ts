@@ -19,6 +19,7 @@ import { isIndexableImagePath, compareOcrQueue, type OcrQueueItem } from './imag
 import { IndexProgressEmitter, type IndexProgressListener } from './index-progress';
 import { OcrCache, ocrText, sha256Hex, type OcrEngine, type OcrRecord, type OcrResult } from './ocr-cache';
 import type { LastOpenedLookup } from './open-history';
+import { browseByLastOpenedThenModified, byLastOpenedThenModified, type RecentFile } from './recent-files';
 import { MultiFieldBM25, DEFAULT_FIELD_BOOSTS, PREFIX_LAST_TOKEN, FUZZY_BY_LENGTH, ANALYZER_VERSION, BM25_COVERAGE_POW } from './bm25';
 import { buildSynonymMap, chunkDeclaresAlias, SYNONYM_WEIGHT, type SynonymMap } from './synonyms';
 import { TaskContextTracker } from './task-context';
@@ -304,9 +305,9 @@ export class SearchOrchestrator {
     // through contentFor → this cache; a miss is UNKNOWN, never an engine call.
     private ocrCache: OcrCache | null;
 
-    // Last-opened times per vault path (open-history.ts), read by the
-    // `opened-after:` filter. Created and owned by main.ts (it wires the file-open
-    // and rename events and the background flush) and handed in via
+    // Last-opened times per vault path: the newest of Visit History's (visit-history.ts)
+    // and Seeker's own (open-history.ts). The ONE source for the `opened-after:` filter,
+    // recentFiles() and the filter-only order. Created and owned by main.ts and handed in via
     // setOpenHistory. Null in tests/the harness = no file was ever opened.
     private openHistory: LastOpenedLookup | null = null;
 
@@ -446,7 +447,7 @@ export class SearchOrchestrator {
         this.ocrEngine = engine;
     }
 
-    // Hand in the plugin's one open-history store (see the openHistory field).
+    // Hand in the plugin's one last-opened lookup (see the openHistory field).
     setOpenHistory(store: LastOpenedLookup | null): void {
         this.openHistory = store;
         this.scopedTagsCache = null;
@@ -457,6 +458,13 @@ export class SearchOrchestrator {
     async refreshOpenHistory(): Promise<void> {
         await this.openHistory?.refresh();
         this.scopedTagsCache = null;
+    }
+
+    // Whether the query matches or sorts by the last-opened times: `opened-after:`, or
+    // only filters without a tag (browseFilterOnly).
+    private readsLastOpened(query: string): boolean {
+        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
+        return !!filters?.openedAfter || (cleanedQuery === '' && !filters?.tags);
     }
 
     // Release the off-thread scorer's Worker. Called from the plugin's onunload
@@ -3966,11 +3974,29 @@ export class SearchOrchestrator {
     //      edits made outside Obsidian count at once.
     //   2. `opened-after:` (no tag) → most-recently-opened (or, with
     //      openedAfterIncludesModified, modified) first: "what did I touch lately".
-    //   3. everything else → the Recency-date browse order.
+    //   3. everything else (folder, path, date, property, file type, `is:`) → the blank
+    //      search box's order: last opened first, then last modified (live mtime).
     private browseFilterOnly(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] {
+        return this.browseByTagOrOpenedAfter(chunks, filters, filterCtx)
+            ?? browseByLastOpenedThenModified(chunks, path => this.recentFileAt(path, this.liveModifiedMs(path)));
+    }
+
+    // Order of a simple search's mentions and rest: rules 1 and 2 above, else the
+    // Recency date.
+    private simpleSearchOrder(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] {
+        return this.browseByTagOrOpenedAfter(chunks, filters, filterCtx)
+            ?? browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
+    }
+
+    // Rules 1 and 2; null when the query has neither filter.
+    private browseByTagOrOpenedAfter(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] | null {
         if (filters?.tags) return browseByLastActivity(chunks, path => this.liveModifiedMs(path));
         if (filters?.openedAfter) return browseByLastActivity(chunks, path => openedAfterActivityMs(filterCtx, path));
-        return browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
+        return null;
+    }
+
+    private recentFileAt(path: string, modifiedMs: number | undefined): RecentFile {
+        return { path, modifiedMs, lastOpenedMs: this.openHistory?.lastOpenedMs(path) };
     }
 
     // The first topK notes of a browse, one row per note, in browseFilterOnly order.
@@ -4104,10 +4130,19 @@ export class SearchOrchestrator {
     // the hybrid results minus the pinned notes, capped at topK. A query with no
     // rule hit gets its exact file-name matches first instead. No pin → exactly
     // hybridSearch's result. The log entry describes the search that ran.
-    async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
+    // `visitsPending`: the query uses the last-opened times and Visit History did not
+    // answer (late or failed), so visits can be missing. The caller MUST show that.
+    async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry; visitsPending: boolean }> {
+        const startedAt = performance.now();
+        // The first search after startup must not read a not-yet-loaded (empty) view.
+        // Only the queries that read the times pay the await.
+        const readsLastOpened = this.readsLastOpened(query);
+        if (readsLastOpened) await this.refreshOpenHistory();
+        const visitsPending = readsLastOpened && (this.openHistory?.isBehind?.() ?? false);
+
         const simple = this.simpleSearchPlan(query);
-        if (simple) return this.simpleSearch(query, simple, topK);
-        const hybrid = await this.hybridSearch(query, topK, recencyOverride);
+        if (simple) return { ...await this.simpleSearch(query, simple, topK, startedAt), visitsPending };
+        const hybrid = await this.hybridSearch(query, topK, startedAt, recencyOverride);
         const pinned = await this.directMatchResults(query, hybrid.results);
         const ranked = mergePinnedResults(pinned, hybrid.results, topK);
         // File-name matches lead: the modal already painted them first, and a row
@@ -4115,7 +4150,7 @@ export class SearchOrchestrator {
         const rankedByPath = new Map(ranked.map(r => [r.note_path, r]));
         const named = (await this.judgedFileNameMatches(query))
             .map((r): ScoredChunk => ({ ...(rankedByPath.get(r.note_path) ?? r), fileNameMatch: true }));
-        return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry };
+        return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry, visitsPending };
     }
 
     // What the modal lists on the keystroke, ahead of the search: the notes of a
@@ -4175,6 +4210,21 @@ export class SearchOrchestrator {
         return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx)));
     }
 
+    // What a blank search box lists: the files last opened, then the files last modified,
+    // as bare rows. From the vault alone, so it needs no index and no model.
+    recentFiles(limit: number, excludedPath: string | null): ScoredChunk[] {
+        const files = this.indexableFiles()
+            .map(file => ({ file, ...this.recentFileAt(file.path, file.stat.mtime) }))
+            .sort(byLastOpenedThenModified);
+        const rows: ScoredChunk[] = [];
+        for (const { file, path } of files) {
+            if (rows.length >= limit) break;
+            // After the sort: judged only for the few files that are listed.
+            if (path !== excludedPath && this.shouldIndex(path)) rows.push(bareFileResult(file));
+        }
+        return rows;
+    }
+
     // Every searchable file with the query's exact name or path, before filters and the cap.
     // None for a query with a direct-match word: that rule decides the top row.
     private fileNameCandidates(query: string): { files: TFile[]; filters: QueryFilters | null; filterCtx: FilterContext } {
@@ -4218,21 +4268,18 @@ export class SearchOrchestrator {
     //   1. exact frontmatter direct-match notes (ScoredChunk.directMatch), in
     //      selectDirectMatchRows order (key order, then note path);
     //   2. notes whose indexed title/body or frontmatter property values mention a
-    //      queried id (ScoredChunk.mention), in browseFilterOnly order;
-    //   3. the remaining filter-matching notes, in browseFilterOnly order.
+    //      queried id (ScoredChunk.mention), in simpleSearchOrder;
+    //   3. the remaining filter-matching notes, in simpleSearchOrder.
     // Filters (incl. `-term`) apply through the shared querySelectionMask; one
     // row per note, capped at topK. Scores stay honest zeros (nothing was scored).
     private async simpleSearch(
         query: string,
         plan: NonNullable<ReturnType<SearchOrchestrator['simpleSearchPlan']>>,
         topK: number,
+        t0: number,
     ): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
-        const t0 = performance.now();
         const searchId = makeSearchId(query);
         const { filterCtx, parsed, mentionKeys, pinKeys } = plan;
-        // `opened-after:` reads the open-history store; refresh before matching
-        // (same as hybridSearch).
-        if (parsed.filters?.openedAfter) await this.refreshOpenHistory();
 
         const idbStart = performance.now();
         const frame = await this.ensureFrame();
@@ -4277,10 +4324,9 @@ export class SearchOrchestrator {
             }
         }
 
-        // Deterministic order for mentions and the rest: the same browse order a
-        // filter-only query uses (recency/last-activity desc, then note_path, then
-        // chunk_id). One row per note: its first chunk in that order.
-        const browsed = this.browseFilterOnly(eligibleRows.map(i => orderedChunks[i]), parsed.filters, filterCtx);
+        // Deterministic order for mentions and the rest: newest first
+        // (simpleSearchOrder), then note_path, then chunk_id. One row per note: its first chunk in that order.
+        const browsed = this.simpleSearchOrder(eligibleRows.map(i => orderedChunks[i]), parsed.filters, filterCtx);
         const orderedNotes: ChunkMeta[] = [];
         const seenPaths = new Set<string>();
         for (const c of browsed) {
@@ -4385,8 +4431,7 @@ export class SearchOrchestrator {
     // (2026-07-02 review). Passing the override as a call-local argument
     // instead makes overlapping searches independent by construction — no
     // shared mutable state, so nothing to race or leak.
-    private async hybridSearch(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
-        const t0 = performance.now();
+    private async hybridSearch(query: string, topK: number, t0: number, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const searchId = makeSearchId(query);
 
         // Parse inline filter syntax (#tag / tag: / path: / [k:v] / numeric /
@@ -4398,10 +4443,6 @@ export class SearchOrchestrator {
         // is reused by compileMatcher so parse and match agree on types/field.
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
-        // `opened-after:` reads the open-history store; the first search after
-        // startup must not match against a not-yet-loaded (empty) view. Only
-        // these searches pay the await.
-        if (filters?.openedAfter) await this.refreshOpenHistory();
 
         // ---- S0: resident-tier read ------------------------------------
         // listAllChunks is unavoidable: BM25 needs all chunks to build its
@@ -4457,8 +4498,7 @@ export class SearchOrchestrator {
         // The query was nothing but operators (e.g. "#meetings", "path:X/*").
         // With no semantic/lexical text there is no relevance signal — this is
         // a BROWSE, ordered by an explicit time-desc sort (browseFilterOnly:
-        // last-opened for `opened-after:`, live mtime for tags, else the
-        // recencyKey date via fusion.ts browseOrder), NOT the ranking
+        // live mtime for tags, else last-opened), NOT the ranking
         // formula. It must stay independent of rank()/RankingConfig so ranking
         // changes can never park the ordering out from under it again (audit
         // 2026-06-09 §1). Scores are honest zeros: nothing is scored here.
@@ -5800,20 +5840,21 @@ function unscoredResult(chunk: ChunkMeta): ScoredChunk {
     };
 }
 
-// A file-name match's row, built from the vault alone (the file may not be indexed).
+// A row for the file itself, built from the vault alone (the file may not be indexed).
+function bareFileResult(file: TFile): ScoredChunk {
+    return unscoredResult({
+        chunk_id: '',
+        title: file.basename,
+        note_path: file.path,
+        heading_path: [],
+        metadata: { tags: [], aliases: [], created: null, modified: null, properties: {} },
+        start_line: 0,
+        end_line: 0,
+    });
+}
+
 function fileNameResult(file: TFile): ScoredChunk {
-    return {
-        ...unscoredResult({
-            chunk_id: '',
-            title: file.basename,
-            note_path: file.path,
-            heading_path: [],
-            metadata: { tags: [], aliases: [], created: null, modified: null, properties: {} },
-            start_line: 0,
-            end_line: 0,
-        }),
-        fileNameMatch: true,
-    };
+    return { ...bareFileResult(file), fileNameMatch: true };
 }
 
 // Listed file-name matches, in order and capped, from the files that may be shown.

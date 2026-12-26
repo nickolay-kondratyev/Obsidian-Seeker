@@ -71,9 +71,9 @@ describe('GIVEN an indexed vault with tag-bearing notes and the model cold', () 
         expect(results[0].score).toBeGreaterThan(0);
     });
 
-    it('WHEN searching a folder shorthand THEN only notes under it list in browse order with no query embed', async () => {
+    it('WHEN searching a folder shorthand THEN only notes under it list, opened ones first, with no query embed', async () => {
         const { results } = await s.orch.search('Work/');
-        expect(results.map(r => r.note_path)).toEqual([UNTAGGED, OLDER_TAG]);
+        expect(results.map(r => r.note_path)).toEqual([OLDER_TAG, UNTAGGED]);
         expect(results.every(r => r.score === 0)).toBe(true);
         expect(s.embedder.embedCalls).toEqual([]);
     });

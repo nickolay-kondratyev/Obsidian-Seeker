@@ -56,6 +56,11 @@ export class Modal extends Component {
     open(): void {}
     close(): void {}
 }
+// search-modal.ts adds Escape scopes on top of the modal's.
+export class Scope {
+    constructor(_parent?: unknown) {}
+    register(_modifiers: unknown, _key: unknown, _func: unknown): void {}
+}
 export class MarkdownView extends Component {}
 // similar-notes-view.ts binds `extends ItemView` at module load.
 export class ItemView extends Component {

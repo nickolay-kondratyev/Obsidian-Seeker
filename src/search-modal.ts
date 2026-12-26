@@ -38,6 +38,8 @@ import type { SearchWindowStore } from './search-window-geometry';
 import { formatLocalIsoWithOffset } from './local-iso-time';
 import { formatTimeAgo } from './relative-time';
 import { directMatchLabel, directMatchTooltip, mentionLabel, mentionTooltip } from './direct-match';
+import type { VisitHistoryStatus } from './visit-history';
+import { VisitHistoryHint } from './visit-history-hint';
 import { FILE_NAME_MATCH_LABEL, FILE_NAME_MATCH_TOOLTIP } from './file-name-match';
 
 // The line below file-name matches while the search runs.
@@ -235,6 +237,15 @@ interface SeekerResultRow {
     lastReferrer: string;
 }
 
+// Chromium also sends a mousemove when content appears under a pointer that rests.
+function pointerMoved(e: MouseEvent): boolean {
+    return e.movementX !== 0 || e.movementY !== 0;
+}
+
+function sameFiles(a: readonly ScoredChunk[], b: readonly ScoredChunk[]): boolean {
+    return a.length === b.length && a.every((r, i) => r.note_path === b[i].note_path);
+}
+
 // A painted recent-search row in the resting state: the row element (for the
 // keyboard highlight) and the query click/Enter re-runs.
 interface RecentSearchRow {
@@ -323,6 +334,18 @@ export class SeekerSearchModal extends Modal {
     // the rows are torn down or the query becomes non-empty.
     private recentRows: RecentSearchRow[] = [];
     private selectedRecent: number | null = null;
+    // The listed rows are the resting state's recent files, not the answer to a query.
+    private listsRecentFiles = false;
+    // The user pointed at, scrolled or arrowed through the resting rows: they must not
+    // change any more, or Enter or a click could open another file than the one meant.
+    private restingRowsInUse = false;
+    // The note behind the window: the one file the user is not looking for.
+    private activePathAtOpen: string | null = null;
+    private visitHistoryHint: VisitHistoryHint | null = null;
+    private stopVisitHistoryUpdates: (() => void) | null = null;
+    // The listed rows were made without visits that Visit History gave too late. The hint
+    // says so as long as they are listed.
+    private rowsMissVisits = false;
     // Infinite-scroll window: `currentResults` holds up to MAX_RESULTS fetched
     // rows, but only the first `shownCount` are materialized as DOM rows. A
     // sentinel at the list's tail, watched by `revealObserver`, grows the window
@@ -418,6 +441,9 @@ export class SeekerSearchModal extends Modal {
         // Where the user left the desktop window (per-device localStorage). Optional
         // (absent in tests / headless): the window then has no drag handles.
         private windowStore: SearchWindowStore | null = null,
+        // Whether the Visit History plugin can be used. Optional (absent in tests /
+        // headless): the window then shows no hint about it.
+        private visitHistory: VisitHistoryStatus | null = null,
     ) {
         super(app);
         this.orchestrator = orchestrator;
@@ -447,6 +473,7 @@ export class SeekerSearchModal extends Modal {
     }
 
     onOpen(): void {
+        this.activePathAtOpen = this.app.workspace.getActiveFile()?.path ?? null;
         this.modalEl.addClass('seeker-modal');
         // Pin the modal high + narrow (quick-switcher feel) via the container.
         this.containerEl.addClass('seeker-modal-container');
@@ -519,6 +546,9 @@ export class SeekerSearchModal extends Modal {
         // filters behave identically to typing it by hand.
         if (this.initialQuery.trim()) this.field.setQuery(this.initialQuery);
 
+        const visitHistorySlot = contentEl.createDiv({ cls: 'seeker-visits-slot' });
+        if (this.visitHistory) this.showVisitHistoryHint(this.visitHistory, this.field, visitHistorySlot);
+
         // Version-stale banner slot, fixed between the field and the results. Empty (and
         // CSS-collapsed) unless the index was built under an older Seek version.
         this.bannerSlot = contentEl.createDiv({ cls: 'seeker-banner-slot' });
@@ -557,7 +587,12 @@ export class SeekerSearchModal extends Modal {
             // A deep-linked simple-search query was classified before the map existed.
             this.resultMap.setSuppressed(this.simpleSearchActive);
         }
-        this.renderEmpty();
+        // A seeded query is being searched: its results come next, not the resting state.
+        if (this.lastQuery.trim()) this.renderSkeleton();
+        else this.renderEmpty();
+        for (const use of ['pointerdown', 'wheel']) {
+            this.resultsEl.addEventListener(use, () => { this.restingRowsInUse = true; }, { passive: true });
+        }
 
         // Mobile-only wiring: keyboard-aware modal height + touch-to-dismiss.
         if (Platform.isMobile) this.setupMobile();
@@ -566,7 +601,7 @@ export class SeekerSearchModal extends Modal {
         // gives a minimal "full results only" modal (just field + results).
         if (this.settings.showHotkeyHints) this.buildFooter(contentEl);
         // Needs every part above it built, to measure them.
-        if (this.windowStore && !isMobilePlatform()) this.windowFrame = this.buildWindowFrame(this.windowStore);
+        if (this.windowStore && !isMobilePlatform()) this.windowFrame = this.buildWindowFrame(this.windowStore, visitHistorySlot);
 
         // Ambient model-state affordance (replaces the old "model loaded"
         // toast): the search glyph rests dimmed and brightens once the embedder
@@ -579,8 +614,9 @@ export class SeekerSearchModal extends Modal {
         // blocking the first query (the cold selectFetchMs / binary-scan /
         // BM25-fit cost). See warmIndex().
         this.warmIndex();
-        // The early file-name matches judge `opened-after:` without waiting.
-        void this.orchestrator.refreshOpenHistory();
+        // The early file-name matches judge `opened-after:` without waiting, and the recent
+        // files were painted from what was in memory.
+        void this.orchestrator.refreshOpenHistory().then(() => this.repaintRecentFiles());
 
         // Cold-start onboarding: probe the store off the critical path. If nothing is
         // indexed, swap the resting copy for "your vault isn't indexed yet" guidance.
@@ -617,7 +653,6 @@ export class SeekerSearchModal extends Modal {
                 if (this.closed) return;
                 this.field?.setModelReady(true);
                 this.warmIndex();
-                if (!this.lastQuery.trim()) this.renderEmpty();
             }).catch(err => {
                 this.modelLoadPromise = null;
                 this.modelLoadError = err instanceof Error ? err : new Error(String(err));
@@ -653,6 +688,11 @@ export class SeekerSearchModal extends Modal {
         // popScope is a no-op for a scope that is not on the stack.
         if (this.fieldEscapeScope) this.app.keymap.popScope(this.fieldEscapeScope);
         this.fieldEscapeScope = null;
+        this.stopVisitHistoryUpdates?.();
+        this.stopVisitHistoryUpdates = null;
+        // Also releases Escape.
+        this.visitHistoryHint?.close();
+        this.visitHistoryHint = null;
         this.markdownComponent.unload();
         this.windowFrame?.destroy();
         this.windowFrame = null;
@@ -720,8 +760,46 @@ export class SeekerSearchModal extends Modal {
         };
     }
 
+    // The icon that shows while Visit History cannot be used, and its explanation.
+    private showVisitHistoryHint(status: VisitHistoryStatus, field: PillQueryField, panelSlot: HTMLElement): void {
+        // Like the field's scope: Escape closes the explanation first, then the window.
+        const escapeScope = new Scope(this.scope);
+        escapeScope.register([], 'Escape', () => {
+            hint.close();
+            return false;
+        });
+        const hint = new VisitHistoryHint(field.rootEl, panelSlot, {
+            openUrl: url => { activeWindow.open(url); },
+            onToggled: open => {
+                if (open) this.app.keymap.pushScope(escapeScope);
+                else this.app.keymap.popScope(escapeScope);
+            },
+            returnFocus: () => { if (!this.closed) field.focus(); },
+        });
+        this.visitHistoryHint = hint;
+        this.updateVisitHistoryHint();
+        this.stopVisitHistoryUpdates = status.onRefreshed(() => {
+            this.repaintRecentFiles();
+            this.updateVisitHistoryHint();
+        });
+    }
+
+    private setRowsMissVisits(missVisits: boolean): void {
+        this.rowsMissVisits = missVisits;
+        this.updateVisitHistoryHint();
+    }
+
+    private updateVisitHistoryHint(): void {
+        if (!this.visitHistory) return;
+        const state = this.visitHistory.state();
+        // Rows can also be out of date without Visit History (Seeker's own record came
+        // late): a reason why it cannot be used is then the true one, not "too slow".
+        const isUsable = state === 'ready' || state === 'starting';
+        this.visitHistoryHint?.show(this.rowsMissVisits && isUsable ? 'slow' : state);
+    }
+
     // Desktop: the drag strip and resize handles, and the window's remembered place.
-    private buildWindowFrame(store: SearchWindowStore): SearchWindowFrame | null {
+    private buildWindowFrame(store: SearchWindowStore, visitHistorySlot: HTMLElement): SearchWindowFrame | null {
         const { field, bannerSlot, simpleSearchChip, resultsEl, footerEl } = this;
         if (!field || !bannerSlot || !simpleSearchChip || !resultsEl) return null;
         return new SearchWindowFrame({
@@ -729,7 +807,7 @@ export class SeekerSearchModal extends Modal {
             modalEl: this.modalEl,
             queryRowEl: field.rootEl,
             resultsEl,
-            fixedEls: [field.rootEl, bannerSlot, simpleSearchChip, ...(footerEl ? [footerEl] : [])],
+            fixedEls: [field.rootEl, visitHistorySlot, bannerSlot, simpleSearchChip, ...(footerEl ? [footerEl] : [])],
         }, {
             load: () => store.load(),
             save: geometry => store.save(geometry),
@@ -812,7 +890,9 @@ export class SeekerSearchModal extends Modal {
         // at the old rank (and skew click-log rank telemetry). Same-query
         // re-renders keep the selection (the clamp in renderResults handles a
         // shrunken result count).
-        if (query !== this.lastQuery) {
+        // Typing only spaces changes nothing: the resting rows and the selection stay.
+        const staysBlank = !query.trim() && !this.lastQuery.trim();
+        if (query !== this.lastQuery && !staysBlank) {
             this.selectedIndex = 0;
             this.clearRecentSelection();
         }
@@ -834,16 +914,17 @@ export class SeekerSearchModal extends Modal {
             // so a click/capture can't reference results that aren't shown.
             this.currentSearch++;
             this.latestSearchEntry = null;
-            this.renderEmpty();
+            if (!staysBlank) this.renderEmpty();
             return;
         }
         // No debounce for these: the user can open a note before the search starts.
         if (this.showEarlyResults(query)) {
             // An older search still in flight must not paint over them.
             this.currentSearch++;
-        } else if (this.partialResultsQuery !== null) {
-            // Typing on past a file name ("project" → "project plan"): Enter must not
-            // open the file the shorter text named, nor may its search still land.
+        } else if (this.partialResultsQuery !== null || this.listsRecentFiles) {
+            // Typing on past a file name ("project" → "project plan"), or into the blank
+            // box: Enter must not open a file that was listed for something else, nor may
+            // the shorter text's search still land.
             this.currentSearch++;
             this.renderSkeleton();
         }
@@ -969,7 +1050,7 @@ export class SeekerSearchModal extends Modal {
             // rather than paint them a second time just before the full results.
             const listed = modelFree ? this.partialResultsQuery === query : this.showEarlyResults(query);
             if (!listed) this.setSearching();
-            const { results, entry } = await this.orchestrator.search(query, MAX_RESULTS);
+            const { results, entry, visitsPending } = await this.orchestrator.search(query, MAX_RESULTS);
             // Stale (a newer query landed) or the modal closed mid-search — in
             // the closed case `renderResults` would otherwise paint into
             // detached DOM and (via updateSentinel) spin up a fresh
@@ -980,6 +1061,7 @@ export class SeekerSearchModal extends Modal {
             this.latestResultsShown = results;
             this.latestSearchCompletedAt = performance.now();
             this.renderResults(results);
+            this.setRowsMissVisits(visitsPending);
             this.completeResultsQuery = query.trim();
         } catch (e) {
             if (id !== this.currentSearch || this.closed) return;
@@ -1002,27 +1084,50 @@ export class SeekerSearchModal extends Modal {
 
     private renderEmpty(): void {
         if (this.indexEmpty) { this.renderNoIndex(); return; }
-        // Resting state (no active query, index present): collapse the lower section to
-        // nothing so the modal is just the search bar (+ the version-stale banner, if
-        // any). The field placeholder ("Search your vault…") already says what to do, so
-        // a "Type to search…" box is redundant chrome — and a tall idle body pushed the
-        // mobile keyboard-aware layout around. Active-query feedback ("No notes match.",
-        // "Searching…", errors) and the empty-index onboarding still render via their own
-        // paths (renderResults / renderNoIndex); only this idle placeholder is dropped.
         this.renderResting();
     }
 
-    // Empty the results body without painting a status line — the modal collapses to the
-    // query field (and the banner slot, which self-collapses when empty), plus the
-    // recent-searches rows when any exist. clearRows() already empties the container +
-    // resets the row pool; we just drop the loading dim and the cached result list so a
-    // later click can't reference a stale set.
+    // The resting state (blank query): the recent searches, then the recent files. On
+    // mobile the list is as tall as the room above the keyboard and scrolls inside it,
+    // like results do (see setupMobile), so a full body does not push the layout around.
+    // With neither, the body collapses to nothing: the field's placeholder already says
+    // what to do.
     private renderResting(): void {
         if (!this.resultsEl) return;
         this.clearRows();
         this.currentResults = [];
         this.resultsEl.removeClass('is-loading');
         this.renderRecents();
+        this.listRecentFiles(this.recentFiles());
+    }
+
+    private recentFiles(): ScoredChunk[] {
+        return this.orchestrator.recentFiles(MAX_RESULTS, this.activePathAtOpen);
+    }
+
+    // The files opened last, then those modified last, as ordinary result rows. Not a
+    // search: no log entry, no recent search, nothing on the map. The first file is
+    // selected, so Enter goes straight back to it.
+    private listRecentFiles(files: ScoredChunk[]): void {
+        if (files.length === 0) return;
+        this.currentResults = files;
+        this.listsRecentFiles = true;
+        this.selectedIndex = 0;
+        this.paintFirstRows(files);
+    }
+
+    // The last-opened times are up to date now (or the api came late): correct the list,
+    // unless the user is already on it; the hint then says that visits are missing.
+    private repaintRecentFiles(): void {
+        if (this.closed || this.lastQuery.trim() || this.indexEmpty) return;
+        const files = this.recentFiles();
+        if (sameFiles(files, this.currentResults)) return;
+        if (this.restingRowsInUse) {
+            this.setRowsMissVisits(true);
+            return;
+        }
+        if (files.length === 0) this.renderResting();
+        else this.listRecentFiles(files);
     }
 
     // Recent searches, painted only into the resting state (an active query's
@@ -1061,10 +1166,11 @@ export class SeekerSearchModal extends Modal {
             row.addEventListener('click', () => this.runRecentSearch(q));
             // Hover moves the selection, matching result rows: the row under the
             // pointer is the Enter target, never a stale keyboard highlight.
-            row.addEventListener('mousemove', () => {
+            row.addEventListener('mousemove', e => {
+                if (!pointerMoved(e)) return;
+                this.restingRowsInUse = true;
                 if (!this.canNavigateRecents() || this.selectedRecent === idx) return;
-                this.selectedRecent = idx;
-                this.applyRecentSelection();
+                this.selectRecent(idx, false);
             });
             this.recentRows.push({ el: row, query: q });
         }
@@ -1201,6 +1307,9 @@ export class SeekerSearchModal extends Modal {
         // The recents DOM is emptied below; drop the keyboard model's mirror too.
         this.recentRows = [];
         this.selectedRecent = null;
+        this.listsRecentFiles = false;
+        this.restingRowsInUse = false;
+        this.setRowsMissVisits(false);
         this.shownCount = 0;
         // empty() will drop the sentinel node too; unobserve + forget it first so
         // the observer isn't left holding a detached element.
@@ -1273,10 +1382,29 @@ export class SeekerSearchModal extends Modal {
         container.querySelectorAll(':scope > .seeker-recents').forEach(el => el.remove());
         this.recentRows = [];
         this.selectedRecent = null;
+        this.listsRecentFiles = false;
 
-        // Only the first page is painted now; the rest reveal on scroll. Rows are
-        // reused in place by index, so re-running a query that still has ≥PAGE_SIZE
-        // hits repaints those slots rather than flashing.
+        this.paintFirstRows(results);
+        if (pendingStatus !== undefined) {
+            container.createDiv({ cls: 'seeker-empty', text: pendingStatus });
+            this.resultMap?.clear();
+            return;
+        }
+        // Only file-name matches came back from an empty index: say why the rest of
+        // the vault is missing. Re-probe, as in the no-results branch above.
+        if (this.indexEmpty) {
+            this.appendNoIndexNotice(container);
+            void this.checkIndexState();
+        }
+        // After the list: the map draws asynchronously, after this frame paints.
+        // It covers every fetched result, not just the revealed rows.
+        this.resultMap?.show(results, results.map(r => noteTitle(r.note_path)));
+    }
+
+    // Only the first page is painted now; the rest reveal on scroll. Rows are
+    // reused in place by index, so re-running a query that still has ≥PAGE_SIZE
+    // hits repaints those slots rather than flashing.
+    private paintFirstRows(results: readonly ScoredChunk[]): void {
         this.shownCount = Math.min(PAGE_SIZE, results.length);
         // One clock read per render: every row's "time ago" shares one `now`.
         const nowMs = Date.now();
@@ -1294,20 +1422,6 @@ export class SeekerSearchModal extends Modal {
         this.selectedIndex = Math.min(Math.max(0, this.selectedIndex), this.shownCount - 1);
         this.applySelection();
         this.updateSentinel();
-        if (pendingStatus !== undefined) {
-            container.createDiv({ cls: 'seeker-empty', text: pendingStatus });
-            this.resultMap?.clear();
-            return;
-        }
-        // Only file-name matches came back from an empty index: say why the rest of
-        // the vault is missing. Re-probe, as in the no-results branch above.
-        if (this.indexEmpty) {
-            this.appendNoIndexNotice(container);
-            void this.checkIndexState();
-        }
-        // After the list: the map draws asynchronously, after this frame paints.
-        // It covers every fetched result, not just the revealed rows.
-        this.resultMap?.show(results, results.map(r => noteTitle(r.note_path)));
     }
 
     // Grow the rendered window. Each call appends at least one PAGE_SIZE batch
@@ -1331,8 +1445,7 @@ export class SeekerSearchModal extends Modal {
     // Maintain the tail sentinel that drives infinite scroll. When more rows
     // remain, ensure a sentinel exists, sits last, and is observed; when the
     // window has reached the full result set, retire it so the observer goes
-    // quiet. IntersectionObserver.observe is idempotent, so re-observing the
-    // same node after a re-append is a no-op.
+    // quiet.
     private updateSentinel(): void {
         const container = this.resultsEl;
         if (!container) return;
@@ -1350,6 +1463,9 @@ export class SeekerSearchModal extends Modal {
             container.appendChild(this.sentinelEl); // keep last, after freshly appended rows
         }
         this.ensureRevealObserver();
+        // Observed afresh, which always reports once: a sentinel still in view after its
+        // page was added reports no change, and a tall window would stop short of full.
+        this.revealObserver?.unobserve(this.sentinelEl);
         this.revealObserver?.observe(this.sentinelEl);
     }
 
@@ -1406,14 +1522,20 @@ export class SeekerSearchModal extends Modal {
             if ((e.target as HTMLElement).closest('a')) return;
             this.activateResult(row.data, this.rows.indexOf(row) + 1, e);
         });
-        el.addEventListener('mousemove', () => {
+        el.addEventListener('mousemove', e => {
+            if (this.listsRecentFiles) {
+                // The window opened under a resting pointer: Enter must still open the
+                // first file, not the one that happens to be there.
+                if (!pointerMoved(e)) return;
+                this.restingRowsInUse = true;
+            }
             const idx = this.rows.indexOf(row);
             // Hover paints the selection but must NOT scroll: applySelection's
             // scroll-into-view would shift content under the stationary cursor,
             // firing a synthetic mousemove on the next row → scroll → repeat,
             // an edge-parked feedback loop that looks like the list creeping on
             // its own. Keyboard nav still scrolls (it can target off-screen).
-            if (idx !== this.selectedIndex) { this.selectedIndex = idx; this.applySelection(false); }
+            if (idx !== this.selectedIndex || this.selectedRecent !== null) this.selectRow(idx, false);
         });
         this.rows[i] = row;
         return row;
@@ -1636,11 +1758,9 @@ export class SeekerSearchModal extends Modal {
     }
 
     private moveSelection(dir: 1 | -1): void {
-        // Resting state: recent searches are the only navigable rows.
-        if (this.canNavigateRecents()) {
-            this.moveRecentSelection(dir);
-            return;
-        }
+        this.restingRowsInUse = true;
+        // Resting state: the recent searches and the files below them are one list.
+        if (this.canNavigateRecents() && this.moveThroughRecents(dir)) return;
         if (this.currentResults.length === 0) return;
         const next = Math.min(Math.max(0, this.selectedIndex + dir), this.currentResults.length - 1);
         if (next === this.selectedIndex) return;
@@ -1651,27 +1771,44 @@ export class SeekerSearchModal extends Modal {
         this.applySelection();
     }
 
-    // ↑/↓ step the visible recent-search rows while the query is empty. The
-    // first ArrowDown lands on the newest row; ArrowUp from no selection enters
-    // from the oldest. Clamps at both edges like result navigation (no wrap).
-    private moveRecentSelection(dir: 1 | -1): void {
-        if (!this.canNavigateRecents()) return;
+    // ↑/↓ on the recent-search rows, clamped at the top. Returns false when the step is
+    // between two files. ↓ from the last one goes to the first file, ↑ from the first file
+    // to the last one. With no files listed nothing is selected at first: ↓ then enters at
+    // the first row and ↑ at the last.
+    private moveThroughRecents(dir: 1 | -1): boolean {
         const last = this.recentRows.length - 1;
+        const hasFiles = this.currentResults.length > 0;
         const from = this.selectedRecent;
-        const next = from == null
-            ? (dir === 1 ? 0 : last)
-            : Math.min(Math.max(0, from + dir), last);
-        if (next === from) return;
-        this.selectedRecent = next;
-        this.applyRecentSelection();
+        if (from === null) {
+            if (hasFiles && (dir === 1 || this.selectedIndex > 0)) return false;
+            this.selectRecent(dir === 1 ? 0 : last);
+        } else if (hasFiles && from + dir > last) {
+            this.selectRow(0);
+        } else {
+            this.selectRecent(Math.min(Math.max(0, from + dir), last));
+        }
+        return true;
     }
 
-    // Recent rows are keyboard-navigable only in the resting state: query empty,
-    // no result set, and rows painted. Guards against arrowing into stale rows
+    private selectRecent(index: number, scroll = true): void {
+        this.selectedRecent = index;
+        this.applySelection(false);
+        this.applyRecentSelection();
+        if (scroll) this.scrollToRow(this.recentRows[index].el);
+    }
+
+    private selectRow(index: number, scroll = true): void {
+        this.selectedIndex = index;
+        this.clearRecentSelection();
+        this.applySelection(scroll);
+    }
+
+    // Recent rows are keyboard-navigable only in the resting state: blank query, no
+    // search results, and rows painted. Guards against arrowing into stale rows
     // during the debounce right after typing.
     private canNavigateRecents(): boolean {
         return this.lastQuery.trim() === ''
-            && this.currentResults.length === 0
+            && (this.currentResults.length === 0 || this.listsRecentFiles)
             && this.recentRows.length > 0;
     }
 
@@ -1686,8 +1823,7 @@ export class SeekerSearchModal extends Modal {
 
     // Paint the recent-row selection (visible class + ARIA state). The query
     // field keeps DOM focus; rows are not focusable, the same logical-selection
-    // pattern as keyboard-selected pills. RECENTS_CAP is 3, so every row fits
-    // without a scroll chase.
+    // pattern as keyboard-selected pills.
     private applyRecentSelection(): void {
         this.recentRows.forEach((row, i) => {
             const sel = i === this.selectedRecent;
@@ -1703,23 +1839,26 @@ export class SeekerSearchModal extends Modal {
     // mousemove handler); keyboard nav leaves it on to chase off-screen rows.
     private applySelection(scroll = true): void {
         this.rows.forEach((row, i) => {
-            const sel = i === this.selectedIndex;
+            const sel = i === this.selectedIndex && this.selectedRecent === null;
             row.el.toggleClass('is-selected', sel);
         });
         this.resultMap?.setSelected(this.selectedIndex);
-        if (!scroll) return;
-        const list = this.resultsEl;
         const row = this.rows[this.selectedIndex];
-        if (!list || !row) return;
-        const rt = row.el.offsetTop;
-        const rb = rt + row.el.offsetHeight;
+        if (scroll && row) this.scrollToRow(row.el);
+    }
+
+    private scrollToRow(el: HTMLElement): void {
+        const list = this.resultsEl;
+        if (!list) return;
+        const rt = el.offsetTop;
+        const rb = rt + el.offsetHeight;
         if (rt < list.scrollTop) list.scrollTop = rt - 6;
         else if (rb > list.scrollTop + list.clientHeight) list.scrollTop = rb - list.clientHeight + 6;
     }
 
     private openSelected(newTab: boolean): void {
         // Resting state: Enter re-runs the keyboard-selected recent search (same
-        // effect as clicking its row), not a result (there are none).
+        // effect as clicking its row), not a file.
         if (this.canNavigateRecents() && this.selectedRecent != null) {
             const recent = this.recentRows[this.selectedRecent];
             if (recent) { this.runRecentSearch(recent.query); return; }
@@ -1742,6 +1881,8 @@ export class SeekerSearchModal extends Modal {
     // insert-link.ts. Desktop-only (the query field never routes the hotkey
     // on mobile).
     private insertSelectedLink(): void {
+        // A recent search is selected: it has no file to link to.
+        if (this.selectedRecent !== null) return;
         const r = this.currentResults[this.selectedIndex];
         if (r) this.insertResultLink(r);
     }

@@ -137,6 +137,9 @@ export interface LastOpenedLookup {
     lastOpenedMs(path: string): number | undefined;
     // Resolves once the in-memory view is current; a search awaits it before reading.
     refresh(): Promise<void>;
+    // True when refresh() ended without a source's answer (late or failed), so opens can be missing.
+    // Absent: refresh() always waits for the answer.
+    isBehind?(): boolean;
 }
 
 // One peer producer's file as last read: `signature` is its size+mtime, so an

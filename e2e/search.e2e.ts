@@ -189,7 +189,10 @@ function resultTitles(): Promise<string[]> {
 	return page.locator(`${SEEKER_DOM.resultRow} ${SEEKER_DOM.resultTitle}`).allTextContents();
 }
 
-/** Waits until no re-search is in flight AND at least one real row is rendered. */
+/**
+ * Waits until no re-search is in flight AND at least one real row is rendered. Call it
+ * after typing a query: that replaces the blank box's recent files before it returns.
+ */
 async function waitForResults(): Promise<string[]> {
 	await expect
 		.poll(
@@ -317,6 +320,7 @@ test("e. Enter opens the top result", async () => {
 	await closeModal();
 });
 
+// #tech-debt:tid_2307_e the first typed keys can get lost: it does not wait for the editor focus.
 test("e0. Mod+N creates a note from the typed words and leaves the cursor in it", async () => {
 	const name = "seeker new note sanity";
 	await openModal();
@@ -385,6 +389,73 @@ test("e1b. opened filter: \"Search: opened today\" lists a note just opened and 
 		await expectResultsToShow([basenameOf(openedPath)], [neverOpenedTitle]);
 	} finally {
 		await closeModal();
+	}
+});
+
+const VISIT_HISTORY_ID = "visit-history";
+// Notes of the assembled vault, neither the active one (the blank list leaves that out).
+const VISITED_NOTES = [DATE_FILTER_NOTES.old.path, "1071.md"];
+
+/** Puts a stand-in for the running Visit History plugin into Obsidian; the real one is in another repository. */
+async function startVisitHistory(visited: string[]): Promise<void> {
+	await page.evaluate(({ id, visited }) => {
+		const app = (window as unknown as { app: any }).app;
+		const files = visited.map((path, i) => ({ path, lastVisitMs: Date.now() + 60_000 - i, totalFocusMs: 1 }));
+		const plugin = { api: { getVisitedFilesV1: async () => files }, _loaded: true, unload() {}, onunload() {} };
+		app.plugins.manifests[id] = { id, name: "Visit History", version: "1.0.52" };
+		app.plugins.plugins[id] = plugin;
+		app.workspace.trigger("visit-history:api-ready", plugin.api);
+	}, { id: VISIT_HISTORY_ID, visited });
+}
+
+async function removeVisitHistory(): Promise<void> {
+	await page.evaluate((id) => {
+		const { plugins } = (window as unknown as { app: any }).app;
+		delete plugins.plugins[id];
+		delete plugins.manifests[id];
+	}, VISIT_HISTORY_ID);
+}
+
+test("e9. blank search box: lists files at once, the icon explains Visit History, and the visited files come first once it runs", async ({}, testInfo) => {
+	const shot = (name: string) => page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+	const icon = page.locator(".seeker-visits-hint");
+	const panel = page.locator(".seeker-visits-panel");
+	// GIVEN the pointer rests where the list is going to appear
+	await page.mouse.move(400, 300);
+	await openModal();
+	try {
+		await expect(page.locator(SEEKER_DOM.resultRow).first()).toHaveClass(/is-selected/);
+		await shot("blank-without-visit-history");
+		// WHEN the icon is reached and pressed with the keyboard
+		await icon.focus();
+		await page.keyboard.press("Enter");
+		await expect(panel).toBeVisible();
+		await shot("visit-history-explained");
+		// AND the footer still fits below it
+		await expect(page.locator(".seeker-foot")).toBeInViewport({ ratio: 1 });
+		// THEN Escape closes the explanation only, and typing goes on
+		await page.keyboard.press("Escape");
+		await expect(panel).toBeHidden();
+		expect(await isQueryFieldFocused()).toBe(true);
+		// WHEN a click opens it with a query typed THEN the query stays
+		await page.keyboard.type("alpha");
+		await icon.click();
+		await expect(panel).toBeVisible();
+		await icon.click();
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("alpha");
+		for (let i = 0; i < "alpha".length; i++) await page.keyboard.press("Backspace");
+		// WHEN Visit History starts while the window is open
+		await startVisitHistory(VISITED_NOTES);
+		// THEN its files lead, the icon is gone, and Enter opens the last visited one
+		await expect.poll(async () => (await resultTitles()).slice(0, VISITED_NOTES.length)).toEqual(VISITED_NOTES.map(basenameOf));
+		await expect(icon).toBeHidden();
+		await shot("blank-with-visit-history");
+		await page.keyboard.press("Enter");
+		await expect(page.locator(SEEKER_DOM.modal)).toBeHidden();
+		expect(await page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path)).toBe(VISITED_NOTES[0]);
+	} finally {
+		await removeVisitHistory();
+		await closeSearchWindow();
 	}
 });
 
@@ -1004,7 +1075,7 @@ test("w4. search window: the smallest size still shows one full result with ever
 	}, PLUGIN_ID);
 	await openModal();
 	try {
-		// WHEN the still empty window is made as small as it goes
+		// WHEN the window is made as small as it goes, before any search
 		await resizeWindowBy("bottom-right", -FAR_PX, -FAR_PX);
 		expect((await windowRect()).width).toBe(MIN_SEARCH_WINDOW_WIDTH_PX);
 		// THEN the footer's hints fit the smallest width

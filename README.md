@@ -13,6 +13,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 - **Similar notes** panel — the notes most like the one you are reading, as a map plus a ranked list. See [below](#similar-notes).
 - **Inline filters** with autosuggestions — narrow by tag, folder, property, date or folder note right in the search box. No syntax to learn: click the search icon to pick a filter from a menu. See [below](#filters).
 - **Direct matches and simple search** — pin notes by a frontmatter id, and list every note that mentions a ticket id without loading the embedding model. See [below](#direct-matches-and-simple-search).
+- **Last visited files** — open search and your last visited files are already listed: press `Enter` to go back to the last one. See [Before you type](#before-you-type).
 - **Recently opened** — find the notes you looked at today or this week with the **Search: opened today** / **Search: opened in last 7 days** commands, or the `opened-after:` filter. Opens on your other devices count too. See [Commands](#commands).
 - **52 languages** (plus code).
 - **Notes, Bases and Canvas** — indexes markdown notes, Bases (`.base`) and Canvas boards (`.canvas`). Opening a Canvas result jumps to the matching card when it can.
@@ -58,8 +59,8 @@ Inside the search window:
 
 | Key | Action |
 |---|---|
-| `↑` `↓` | Move through results, or through recent searches when the search box is empty |
-| `Enter` | Open the result, or re-run the selected recent search |
+| `↑` `↓` | Move through results. When the search box is empty: through your recent searches and last visited files |
+| `Enter` | Open the selected file, or re-run the selected recent search |
 | `Cmd/Ctrl + Enter` | Open in a new tab (configurable in settings) |
 | `Tab` | Accept the autosuggestion |
 | `Shift + Enter` | Insert a link to the result into the current note |
@@ -96,6 +97,12 @@ Run **Open similar notes** to open a side panel that follows the note you are re
 - **Map only** — drag the line between the map and the list to resize them; drag it to the bottom (or untick **Show note list** under the tuning icon) to hide the list. Double-click the line to reset.
 - It only does work while the panel is visible.
 
+### Before you type
+
+With an empty search box, Seeker lists your recent searches and, below them, the files you visited last. Files modified last fill the rest of the list. The note you are in is left out. The first file is selected, so `Enter` opens it. Until the vault is indexed, the window shows how to index it instead.
+
+For the visits, Seeker uses the [Visit History](https://community.obsidian.md/plugins/visit-history) plugin when it is installed and enabled. It counts visits by everyone who uses the vault, on all devices. Without it, Seeker uses its own record of the files you opened, and a small info icon in the search box explains how to get the plugin. Seeker waits at most one second for the plugin; when it answers later, the same icon says that visits can be missing from the list. The same visits decide what `opened-after:` finds, and the order when you type only filters without a tag (`parsing/`, `path:"Work/*"`, `after:7d`).
+
 ## Fast searches (no model)
 
 Seeker uses its embedding model only when your words need it. These searches skip it, so they also work before the model has loaded, or offline:
@@ -103,7 +110,7 @@ Seeker uses its embedding model only when your words need it. These searches ski
 | You type | Example | What you get |
 |---|---|---|
 | Only tags, with or without other filters | `#project`, `#project #idea`, `#project .md` | Notes with any of the tags, most recently modified first |
-| Only other filters | `path:"Work/*"`, `opened-after:7d` | The matching notes, most recent first |
+| Only other filters | `path:"Work/*"`, `opened-after:7d` | The matching notes, last visited first, then last modified (see [Before you type](#before-you-type)) |
 | Only an id, with **Simple search** turned on | `tid_724_e` | Exact matches, then mentions (see [Direct matches and simple search](#direct-matches-and-simple-search)) |
 
 Anything else uses the model. With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.
@@ -124,9 +131,9 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
 | Number property | `[rating>3]` | Numeric comparison on a number property |
 | Date | `after:2026-01-01`, `before:2026-06`, `after:7d` | By the note's date (file modified time, or the date property picked under **Recency bonus** in settings). Spans count back from today: `7d` days, `2w` weeks, `3m` months, `1y` years — `after:7d` is the last 7 days. The menu also offers last 7 / 30 / 90 days. |
-| Last opened | `opened-after:2026-11-01`, `opened-after:7d` | Notes you opened on or after the date — same dates and spans as `after:`, and `0d` is today. On its own it lists the most recently opened first. Opens on your other devices count once sync delivers them. Opens are recorded from when you installed or updated to this version of Seeker. By default it also lists notes **modified** in that time, so edits made outside Obsidian (by someone else, git, or a script) show up too; turn off **Opened-after includes modified notes** under **Settings → Relevance → Advanced relevance settings** to list only opened notes. The menu offers today / last 7 / last 30 days. |
-| Folder notes | `is:folder-note` | Only notes named like the folder they sit in, e.g. `Projects/Alpha/Alpha.md` (capitals don't matter). A note next to its folder (`Projects/Alpha.md` beside `Projects/Alpha/`) does not count, and neither do images. On its own it lists folder notes newest first. |
-| File type | `.canvas`, `.md` | Only canvases, or only markdown notes. Type it as its own word anywhere in the box (`readme.md` is still a normal search word). Type both to allow both. `.ca` + Tab completes to `.canvas`. On its own it lists those files newest first. |
+| Last opened | `opened-after:2026-11-01`, `opened-after:7d` | Notes you opened on or after the date — same dates and spans as `after:`, and `0d` is today. On its own it lists the most recently opened first. Opens on your other devices count once sync delivers them. Seeker records opens from when you installed or updated to a version with this filter; with the Visit History plugin it also knows earlier visits (see [Before you type](#before-you-type)). By default it also lists notes **modified** in that time, so edits made outside Obsidian (by someone else, git, or a script) show up too; turn off **Opened-after includes modified notes** under **Settings → Relevance → Advanced relevance settings** to list only opened notes. The menu offers today / last 7 / last 30 days. |
+| Folder notes | `is:folder-note` | Only notes named like the folder they sit in, e.g. `Projects/Alpha/Alpha.md` (capitals don't matter). A note next to its folder (`Projects/Alpha.md` beside `Projects/Alpha/`) does not count, and neither do images. On its own it lists the last visited folder notes first, then the last modified. |
+| File type | `.canvas`, `.md` | Only canvases, or only markdown notes. Type it as its own word anywhere in the box (`readme.md` is still a normal search word). Type both to allow both. `.ca` + Tab completes to `.canvas`. On its own it lists the last visited of those files first, then the last modified. |
 | Contains word | `filter:budget`, `f:budget`, `f:"two words"` | Only notes whose title or text contains the whole word (capitals don't matter; singular and plural count as the same). Quoted words must stand next to each other. Several filters: a note must pass all. It turns into a pill as you type; Space or Enter returns to the search text, and ← / → or a click goes back into the pill to edit the word. |
 | Exclude | `-draft` | Leave out notes containing the word |
 

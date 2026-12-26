@@ -32,12 +32,21 @@ describe('cliSearchText', () => {
         expect(mentionLines[3]).toBe('           Mentions tid_abc_e');
     });
 
+    it('GIVEN a notice THEN it is the last line, also without results', () => {
+        expect(cliSearchText([], 'x', 'Heads up')).toBe('Seeker · "x" · no results\n\nHeads up');
+    });
+
     it('GIVEN no results THEN says so', () => {
         expect(cliSearchText([], 'x')).toBe('Seeker · "x" · no results');
     });
 });
 
 describe('cliSearchJson', () => {
+    it('GIVEN a notice THEN it carries it; otherwise it has no such key', () => {
+        expect(JSON.parse(cliSearchJson([], 'x', 'Heads up')).notice).toBe('Heads up');
+        expect('notice' in JSON.parse(cliSearchJson([], 'x'))).toBe(false);
+    });
+
     const rows = JSON.parse(cliSearchJson([PINNED, MENTION, RANKED], 'tid_abc_e')).results;
 
     it('GIVEN a direct-match row THEN it carries directMatch with the property and value', () => {

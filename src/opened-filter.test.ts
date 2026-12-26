@@ -57,7 +57,7 @@ describe('GIVEN notes opened today, earlier today, last week, and never — hist
         s = new Scenario();
         // Off: these tests pin the opened-only rule, independent of fixture mtimes.
         await s.boot({ recencyEpsilon: 0, openedAfterIncludesModified: false });
-        // Note mtimes run OPPOSITE to open order, so a Recency-date browse and a
+        // Note mtimes run OPPOSITE to open order, so a last-modified browse and a
         // last-opened browse are distinguishable.
         s.vault.write(OPENED_TODAY, `${TOKEN} alpha`, NOW_MS - 40 * ONE_DAY_MS);
         s.vault.write(OPENED_EARLIER_TODAY, `${TOKEN} beta`, NOW_MS - 30 * ONE_DAY_MS);
@@ -96,11 +96,11 @@ describe('GIVEN notes opened today, earlier today, last week, and never — hist
         expect(await notePaths('opened-after:7d after:25d')).toEqual([OPENED_LAST_WEEK]);
     });
 
-    it('WHEN a filter-only query has no opened-after: THEN it keeps the Recency-date order', async () => {
-        expect(await notePaths('after:2026-01-01')).toEqual([NEVER_OPENED, OPENED_LAST_WEEK, OPENED_EARLIER_TODAY, OPENED_TODAY]);
+    it('WHEN a filter-only query has no opened-after: THEN opened notes come first, newest open first (refresh awaited)', async () => {
+        expect(await notePaths('after:2026-01-01')).toEqual([OPENED_TODAY, OPENED_EARLIER_TODAY, OPENED_LAST_WEEK, NEVER_OPENED]);
     });
 
-    it('WHEN searching without opened-after: THEN the store refresh is not awaited', async () => {
+    it('WHEN searching text without opened-after: THEN the store refresh is not awaited', async () => {
         await s.orch.search(TOKEN);
         expect(history.refreshCalls).toBe(0);
     });

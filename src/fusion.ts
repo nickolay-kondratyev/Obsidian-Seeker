@@ -408,13 +408,12 @@ export function titleMatchBoost(query: string, chunks: TitleBoostChunk[], boost 
     return out;
 }
 
-// ---- Filter-only browse ordering ------------------------------------------
+// ---- Browse ordering --------------------------------------------------------
 //
-// Default ordering for the filter-only fast path (search.ts browseFilterOnly;
-// tag-only and `opened-after:` browses use browseByLastActivity below): a query that is all
-// operators (`#meetings`, `path:X/*`) has no text for dense/BM25, so there is
-// no relevance signal — it's a BROWSE, and its order is an explicit
-// presentation sort, never the fusion formula. (Routing it through rank()
+// Order of a simple search's unscored notes (search.ts simpleSearchOrder; with a tag or
+// `opened-after:` it uses browseByLastActivity below). There is no relevance signal —
+// it's a BROWSE, and its order is an explicit presentation sort, never the fusion
+// formula. The filter-only order is recent-files.ts's. (Routing it through rank()
 // with zeroed score arrays coupled the ordering to the recency blend weight:
 // any rw>0 was already pure recency order — the constant term can't reorder —
 // and rw=0, the parked default 2026-06-08..11, collapsed to index frame order,
@@ -454,11 +453,11 @@ export function browseOrder<T extends BrowseChunk>(chunks: T[], key: RecencyKeyC
     return keyed.map(k => k.c);
 }
 
-// Most-recent-ACTIVITY-first ordering for a filter-only query (search.ts
-// browseFilterOnly), instead of browseOrder's Recency date. `activityMs` is the
+// Most-recent-ACTIVITY-first ordering for a query with a tag or `opened-after:`
+// (search.ts browseByTagOrOpenedAfter), instead of browseOrder's Recency date. `activityMs` is the
 // caller's per-path time: for `opened-after:`, query-parser's
 // openedAfterActivityMs (last-opened, or the later of opened/modified when
-// openedAfterIncludesModified is on); for a tag-only query, the live file mtime.
+// openedAfterIncludesModified is on); for a tag, the live file mtime.
 // Same contract shape as browseOrder: undefined-time chunks LAST (e.g. a tag
 // browse row whose file was renamed/deleted before the index caught up; kept
 // total so the sort never drops input), then note_path, chunk_id ascending as the

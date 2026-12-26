@@ -67,6 +67,7 @@ import { OcrIframeRunner } from './ocr-iframe-runner';
 import { effectiveOcrLangs } from './ocr-langs';
 import type { OcrEngine } from './ocr-cache';
 import { OpenHistoryStore } from './open-history';
+import { NewestLastOpened, VisitHistory, VISIT_HISTORY_API_READY_EVENT, VISITS_PENDING_NOTICE, type PluginRegistry } from './visit-history';
 import type { LongTaskEntry, MemoryPressureEntry, StorageSnapshotEntry, EvictionSuspectedEntry, AppLocalFetchEntry } from './types';
 
 // In the Lucide set Obsidian bundles at our minAppVersion (1.12.7); e2e a2 checks it draws.
@@ -248,6 +249,8 @@ export default class SeekerPlugin extends Plugin {
     // Last-opened times (open-history.ts). Created in onload once the sidecar
     // dir resolves; this plugin instance owns its events and background flush.
     private openHistory: OpenHistoryStore | null = null;
+    // Last visits from the optional Visit History plugin (visit-history.ts).
+    private visitHistory: VisitHistory | null = null;
 
     // Incremental indexing state (see wireIncrementalIndexing). The queues hold
     // paths touched THIS session; the durable dirty signal is always on-disk
@@ -504,7 +507,8 @@ export default class SeekerPlugin extends Plugin {
         // embed-free recovery ladder from the plugin (which owns scheduling + gating).
         this.orchestrator.setPersistentDriftHandler(() => this.onPersistentDrift());
         this.openHistory = this.startOpenHistory(sidecarIndexDir);
-        this.orchestrator.setOpenHistory(this.openHistory);
+        this.visitHistory = this.startVisitHistory();
+        this.orchestrator.setOpenHistory(new NewestLastOpened([this.visitHistory, this.openHistory]));
         // Wire the desktop OCR engine to match the persisted settings (no-op on
         // mobile / with OCR off). Cheap — the iframe is built lazily by the first
         // pre-pass, not here.
@@ -766,14 +770,15 @@ export default class SeekerPlugin extends Plugin {
                         // or bulk flush yields at its next batch boundary instead of
                         // making this call wait out the whole indexing pass (the
                         // modal gets the same preemption via its own edges).
-                        const { results } = await this.withQueryInFlight(async () => {
+                        const { results, visitsPending } = await this.withQueryInFlight(async () => {
                             // Model-free queries (filter-only browse, simple search)
                             // never wait for or trigger the model load.
                             await this.ensureModelLoadedForQuery(orchestrator, query);
                             return orchestrator.search(query, topK, recencyOverride);
                         });
 
-                        return asJson ? cliSearchJson(results, query) : cliSearchText(results, query);
+                        const incomplete = visitsPending ? VISITS_PENDING_NOTICE : undefined;
+                        return asJson ? cliSearchJson(results, query, incomplete) : cliSearchText(results, query, incomplete);
                     } catch (err) {
                         return fail(err instanceof Error ? err.message : String(err));
                     }
@@ -806,10 +811,12 @@ export default class SeekerPlugin extends Plugin {
                     try {
                         // Under the query-in-flight gate, same as seeker:search: a
                         // running drain/flush yields at its next batch boundary.
-                        const { results } = await this.withQueryInFlight(async () => {
+                        const { results, visitsPending } = await this.withQueryInFlight(async () => {
                             await this.ensureModelLoadedForQuery(orchestrator, query);
                             return orchestrator.search(query, rank);
                         });
+                        // Not in the output: that is the link alone.
+                        if (visitsPending) new Notice(`Seeker: ${VISITS_PENDING_NOTICE}`);
                         const hit = results[rank - 1];
                         if (!hit) return `Seeker error: no result at rank ${rank} for "${query}"`;
                         const file = this.app.vault.getAbstractFileByPath(hit.note_path);
@@ -1561,6 +1568,22 @@ export default class SeekerPlugin extends Plugin {
         return store;
     }
 
+    // Reads the visits once the layout is ready, and again when Visit History announces
+    // its api (it may load after Seeker, or be installed later). Its first call reads the
+    // whole vault, so nothing here waits for it.
+    private startVisitHistory(): VisitHistory {
+        const visits = new VisitHistory({
+            // Untyped in Obsidian's public API, stable at runtime.
+            plugins: () => (this.app as unknown as { plugins?: PluginRegistry }).plugins,
+            onError: (context, e) => { void this.logger.appendError(context, e).catch(() => {}); },
+        });
+        const refresh = (): void => { if (!this.unloading) void visits.refresh(); };
+        // A custom event name, which the typed overloads do not know.
+        this.registerEvent(this.app.workspace.on(VISIT_HISTORY_API_READY_EVENT as 'layout-change', refresh));
+        this.app.workspace.onLayoutReady(refresh);
+        return visits;
+    }
+
     // Everything that keeps the index in sync with the vault: live vault events,
     // the boot catch-up (fire-and-forget, off the load path) and the periodic poll.
     private startIndexMaintenance(boot: BootSidecarContext): void {
@@ -2002,6 +2025,7 @@ export default class SeekerPlugin extends Plugin {
                 this.recents,
                 () => this.saveSettings(),
                 this.searchWindowStore,
+                this.visitHistory,
             ).open();
         } catch (e) {
             // Synchronous failure path (rare — only if the Modal ctor throws).
@@ -2028,7 +2052,7 @@ export default class SeekerPlugin extends Plugin {
         try {
             // Under the query-in-flight gate, same as the seeker:search CLI handler:
             // a running drain/flush yields at its next batch boundary.
-            const { results } = await this.withQueryInFlight(async () => {
+            const { results, visitsPending } = await this.withQueryInFlight(async () => {
                 // The model is only loaded when the query needs the embedder;
                 // model-free queries (filter-only, simple search) run without it.
                 await this.ensureModelLoadedForQuery(orchestrator, query);
@@ -2036,6 +2060,7 @@ export default class SeekerPlugin extends Plugin {
                 return orchestrator.search(query, 1);
             });
             notice.hide();
+            if (visitsPending) new Notice(`Seeker: ${VISITS_PENDING_NOTICE}`);
             const top = results[0];
             if (!top) { new Notice(`Seeker: no results for “${query}”`); return; }
             const file = this.app.vault.getAbstractFileByPath(top.note_path);

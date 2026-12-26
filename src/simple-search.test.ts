@@ -65,6 +65,12 @@ describe('GIVEN a vault with simple search enabled for the ticket rule', () => {
     });
     afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
 
+    it('WHEN notes were opened THEN the order stays by note date, unlike a filter-only query', async () => {
+        const unopened = (await s.orch.search(ID)).results.map(r => r.note_path);
+        s.orch.setOpenHistory({ lastOpenedMs: path => (path === PLAIN || path === MENTION_OLD ? NOW_MS : undefined), refresh: async () => {} });
+        expect((await s.orch.search(ID)).results.map(r => r.note_path)).toEqual(unopened);
+    });
+
     it('WHEN searching the id THEN no query embed runs and the pinned, mention, and rest groups are ordered', async () => {
         const { results } = await s.orch.search(ID);
         expect(results.map(r => r.note_path)).toEqual([

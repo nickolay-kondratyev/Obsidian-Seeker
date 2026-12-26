@@ -67,9 +67,9 @@ describe('GIVEN #project notes whose created dates run opposite to their modifie
         expect((await notePaths('#project'))[0]).toBe(MODIFIED_LONG_AGO);
     });
 
-    it('WHEN a filter-only query has no tag THEN it keeps the Recency-date order', async () => {
+    it('WHEN a filter-only query has no tag and nothing was opened THEN the last modified come first, not the last created', async () => {
         expect(await notePaths('.md')).toEqual([
-            MODIFIED_LONG_AGO, MODIFIED_LAST_WEEK, MODIFIED_YESTERDAY_NESTED_TAG, OTHER_TAG_MODIFIED_TODAY, UNTAGGED_MODIFIED_TODAY,
+            OTHER_TAG_MODIFIED_TODAY, UNTAGGED_MODIFIED_TODAY, MODIFIED_YESTERDAY_NESTED_TAG, MODIFIED_LAST_WEEK, MODIFIED_LONG_AGO,
         ]);
     });
 
