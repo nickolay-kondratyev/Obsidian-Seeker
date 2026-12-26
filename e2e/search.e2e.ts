@@ -327,16 +327,19 @@ test("e0. Mod+N creates a note from the typed words and leaves the cursor in it"
 	const activePath = () =>
 		page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.path ?? null);
 	await expect.poll(activePath).toBe(`${name}.md`);
-	// Obsidian focuses the editor a moment after the file is active: keys typed before that get lost.
-	await expect(page.locator(".workspace-leaf.mod-active .cm-content")).toBeFocused();
+	// The active file changes before the editor loads it and takes the focus: a key typed into the
+	// previous note's text gets lost when the new, empty note replaces it.
+	const editor = page.locator(".workspace-leaf.mod-active .cm-content");
+	await expect(editor).toHaveText("");
+	await expect(editor).toBeFocused();
 	// AND typing lands in the new note
 	await page.keyboard.type("typed after create");
-	await expect.poll(() => page.locator(".workspace-leaf.mod-active .cm-content").textContent()).toBe("typed after create");
+	await expect.poll(() => editor.textContent()).toBe("typed after create");
 	await deleteAndIndex(`${name}.md`);
 });
 
 const basenameOf = (notePath: string): string => notePath.replace(/\.md$/, "");
-/** A result row's title: the file name without `.md` (`noteTitle` in `src/search-modal.ts`). */
+/** A result row's title: the file name without `.md` (`src/note-title.ts`). */
 const titleOf = (notePath: string): string => basenameOf(path.basename(notePath));
 
 /** Polls the rendered result titles until `present` is listed and `absent` (if any) is not. */
