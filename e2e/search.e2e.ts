@@ -46,17 +46,15 @@ const SEEKER_DOM = {
 	suggLabel: ".seeker-sugg-label",
 	isPill: ".seeker-pill-is",
 	loading: ".seeker-modal .is-loading",
-	/** `src/result-map-graph.ts`: the graph's `data-map-state` and its node groups. */
-	mapReady: '.seeker-map[data-map-state="ready"]',
-	mapNode: ".seeker-map-node",
-	mapEdge: ".seeker-map-edge",
-	/** `src/result-map-tuning.ts`: the header icon and the popover's controls. */
-	mapTuneButton: ".seeker-map-tune",
-	mapNeighboursSlider: '.seeker-map-tuning input[data-option="neighbours"]',
-	mapTuningReset: ".seeker-map-tuning-reset",
-	/** `src/result-board/list-board-divider.ts`: the list/map drag handle; the panel's drawn SVG. */
-	mapDivider: ".seeker-board-divider",
-	mapSvg: ".seeker-map-svg",
+	/** `src/result-board/`: the board beside the list, one tile per result, and the list/board drag handle. */
+	board: ".seeker-board",
+	boardTile: ".seeker-board-tile",
+	boardTileTitle: ".seeker-board-tile-title",
+	boardDivider: ".seeker-board-divider",
+	/** `src/attention-markers/attention-marks-svg.ts`: one per shape of a tile. */
+	attentionShape: "[data-attention-shape]",
+	/** `src/shapes-settings-section.ts` */
+	shapeRule: ".seeker-shape-rule",
 	/** `src/search-window-frame.ts`: the window's drag strip and resize handles. */
 	windowStrip: ".seeker-window-strip",
 	windowHandle: ".seeker-window-resize",
@@ -100,9 +98,9 @@ const TOP_TITLES_IN_MESSAGE = 5;
 const SEMANTIC_TEST_QUERY_ID = "sem-recover-sms";
 /** The query used for the Enter test: a keyword query whose expected note must rank first. */
 const ENTER_TEST_QUERY_ID = "kw-zipalign";
-/** The result-map test reuses it: any query returning many results works. */
-const MAP_TEST_QUERY_ID = ENTER_TEST_QUERY_ID;
-/** `MAX_RESULTS` in `src/search-modal.ts`: the modal (and so its map) fetches this many. */
+/** The results board tests reuse it: any query returning many results works. */
+const BOARD_TEST_QUERY = "What does zipalign mean for a ROM?";
+/** `MAX_RESULTS` in `src/search-modal.ts`: the modal (and so its board) fetches this many. */
 const MODAL_MAX_RESULTS = 50;
 
 // ── Vault-event tests (f/h) ────────────────────────────────────────
@@ -661,63 +659,38 @@ test("e1d. result row: shows how long ago the file was modified", async ({}, tes
 	}
 });
 
-/** How many of `query`'s modal results have a stored vector, i.e. become map nodes. */
-async function graphableResultCount(query: string): Promise<number> {
+// ── Results board (src/result-board/) ───────────────────────────────────────
+
+const tileTitles = (): Promise<string[]> => page.locator(SEEKER_DOM.boardTileTitle).allTextContents();
+
+function selectedTileIndex(): Promise<number> {
+	return page.locator(SEEKER_DOM.boardTile).evaluateAll((tiles) => tiles.findIndex((tile) => tile.classList.contains("is-selected")));
+}
+
+function selectedRowIndex(): Promise<number> {
+	return page.locator(SEEKER_DOM.resultRow).evaluateAll((rows) => rows.findIndex((row) => row.classList.contains("is-selected")));
+}
+
+/** The titles the search window lists for `query`, in order, also for the rows that are not rendered yet. */
+function searchedTitles(query: string): Promise<string[]> {
 	return page.evaluate(
 		async ({ pluginId, query, topK }) => {
-			const plugin = (window as unknown as { app: any }).app.plugins.plugins[pluginId];
-			const { results } = await plugin.orchestrator.search(query, topK);
-			const vectors: Array<Float32Array | null> = await plugin.orchestrator.resultVectors(results);
-			return vectors.filter((v) => v !== null).length;
+			const { results } = await (window as unknown as { app: any }).app.plugins.plugins[pluginId].orchestrator.search(query, topK);
+			return results.map(({ note_path }: { note_path: string }) => note_path.replace(/^.*\//, "").replace(/\.md$/, ""));
 		},
 		{ pluginId: PLUGIN_ID, query, topK: MODAL_MAX_RESULTS },
 	);
 }
 
-function selectedMapNodeIndex(): Promise<string | null> {
-	return page.locator(`${SEEKER_DOM.mapNode}.is-selected`).getAttribute("data-result-index");
+async function searchUntilBoardShows(text: string): Promise<void> {
+	await page.keyboard.type(text);
+	await waitForResults();
+	await expect(page.locator(SEEKER_DOM.boardTile).first()).toBeVisible();
 }
 
-test("e2. result map: one node per graphable result, ArrowDown moves the highlight", async () => {
-	const q = curatedQuery(MAP_TEST_QUERY_ID);
-	await openModal();
-	try {
-		await page.keyboard.type(q.text);
-		await waitForResults();
-		await expect(page.locator(SEEKER_DOM.mapReady)).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
-		const expectedNodes = await graphableResultCount(q.text);
-		expect(expectedNodes).toBeGreaterThan(1);
-		await expect(page.locator(SEEKER_DOM.mapNode)).toHaveCount(expectedNodes);
-		await expect.poll(selectedMapNodeIndex).toBe("0");
-		await page.keyboard.press("ArrowDown");
-		await expect.poll(selectedMapNodeIndex).toBe("1");
-	} finally {
-		await closeModal();
-	}
-});
-
-test("e2c. result map: clicking a node opens that result", async () => {
-	const q = curatedQuery(MAP_TEST_QUERY_ID);
-	await openModal();
-	try {
-		await page.keyboard.type(q.text);
-		await waitForResults();
-		await expect(page.locator(SEEKER_DOM.mapReady)).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
-		// Not the pre-selected node 0, so the click also crosses a hover re-selection.
-		const node = page.locator(`${SEEKER_DOM.mapNode}[data-result-index="1"]`);
-		// The node's tooltip is `#<rank> <note title>` (result-map-graph.ts paintNode).
-		const tooltip = await node.locator("title").textContent();
-		const expectedTitle = tooltip?.replace(/^#\d+ /, "");
-		await node.locator(".seeker-map-dot").click();
-		await expect
-			.poll(() =>
-				page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.basename ?? null),
-			)
-			.toBe(expectedTitle);
-	} finally {
-		await closeModal();
-	}
-});
+function isQueryFieldFocused(): Promise<boolean> {
+	return page.evaluate(() => document.activeElement?.classList.contains("seeker-edit") ?? false);
+}
 
 /** The query field's left edge on screen. */
 async function queryFieldLeft(): Promise<number> {
@@ -726,68 +699,84 @@ async function queryFieldLeft(): Promise<number> {
 	return box.x;
 }
 
-test("e2b. result map: the query field holds still from open until the map is drawn", async () => {
-	const q = curatedQuery(MAP_TEST_QUERY_ID);
+async function boardWidth(): Promise<number> {
+	return (await rectOf(SEEKER_DOM.board)).width;
+}
+
+test("e2. results board: one tile per result in list order, and ArrowDown moves the ring", async ({}, testInfo) => {
+	await openModal();
+	try {
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
+		const expected = await searchedTitles(BOARD_TEST_QUERY);
+		expect(expected.length).toBe(MODAL_MAX_RESULTS);
+		expect(await tileTitles()).toEqual(expected);
+		expect(await selectedTileIndex()).toBe(0);
+		await page.keyboard.press("ArrowDown");
+		expect(await selectedTileIndex()).toBe(1);
+		await page.screenshot({ path: testInfo.outputPath("board-50-results.png") });
+	} finally {
+		await closeModal();
+	}
+});
+
+test("e2b. results board: the query field holds still from open until the tiles show", async () => {
 	await openModal();
 	try {
 		const leftAtOpen = await queryFieldLeft();
-		await page.keyboard.type(q.text);
-		await expect(page.locator(SEEKER_DOM.mapReady)).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
+		// The recent files in the list are no search results.
+		await expect(page.locator(SEEKER_DOM.boardTile)).toHaveCount(0);
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
 		expect(await queryFieldLeft()).toBe(leftAtOpen);
 	} finally {
 		await closeModal();
 	}
 });
 
-/** Below the default k (2): with no links per note the map must draw no edges at all. */
-const NO_LINKS = "0";
-
-/** `SeekerSettings.resultMapTuning.neighbours` as saved in the plugin's data.json. */
-function persistedNeighbours(): Promise<number | null> {
-	return page.evaluate(async (pluginId) => {
-		const plugin = (window as unknown as { app: any }).app.plugins.plugins[pluginId];
-		const data = await plugin.loadData();
-		return data?.resultMapTuning?.neighbours ?? null;
-	}, PLUGIN_ID);
-}
-
-function isQueryFieldFocused(): Promise<boolean> {
-	return page.evaluate(() => document.activeElement?.classList.contains("seeker-edit") ?? false);
-}
-
-test("e3. result map tuning: changing links per note re-draws the edges, reset restores them, closing returns focus to the query", async () => {
-	const q = curatedQuery(MAP_TEST_QUERY_ID);
+test("e2c. results board: clicking a tile opens that result", async () => {
 	await openModal();
 	try {
-		await page.keyboard.type(q.text);
-		await waitForResults();
-		await expect(page.locator(SEEKER_DOM.mapReady)).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
-		const defaultEdges = await page.locator(SEEKER_DOM.mapEdge).count();
-		expect(defaultEdges).toBeGreaterThan(0);
-
-		await page.locator(SEEKER_DOM.mapTuneButton).click();
-		await expect(page.locator(SEEKER_DOM.mapNeighboursSlider)).toBeVisible();
-		// Opening the popover must not take focus from the query field.
-		expect(await isQueryFieldFocused()).toBe(true);
-
-		// fill() on a range input sets the value and fires input + change, like a drag.
-		await page.locator(SEEKER_DOM.mapNeighboursSlider).fill(NO_LINKS);
-		await expect(page.locator(SEEKER_DOM.mapEdge)).toHaveCount(0);
-		// Saved to data.json (what survives a restart), not only held in memory.
-		await expect.poll(() => persistedNeighbours()).toBe(Number(NO_LINKS));
-
-		await page.locator(SEEKER_DOM.mapTuningReset).click();
-		await expect(page.locator(SEEKER_DOM.mapEdge)).toHaveCount(defaultEdges);
-
-		// Closing the popover hands typing back to the query field.
-		await page.locator(SEEKER_DOM.mapTuneButton).click();
-		await expect.poll(() => isQueryFieldFocused()).toBe(true);
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
+		// Not the pre-selected tile 0, so the click also crosses a hover selection.
+		const expectedTitle = (await tileTitles())[1];
+		await page.locator(SEEKER_DOM.boardTile).nth(1).click();
+		await expect
+			.poll(() => page.evaluate(() => (window as unknown as { app: any }).app.workspace.getActiveFile()?.basename ?? null))
+			.toBe(expectedTitle);
 	} finally {
 		await closeModal();
 	}
 });
 
-/** How far e4 drags the divider left (widening the map). Small enough that the
+/** Chromium sends its own mousemove for a pointer that rests within this time after a redraw. */
+const RESTING_POINTER_EVENT_MS = 300;
+
+test("e3. results board: hovering a tile selects its row, but a resting mouse does not change the selection of a new search", async () => {
+	/** Past the rendered rows (`PAGE_SIZE` in `src/search-modal.ts`), so its row has to be revealed. */
+	const HOVERED_INDEX = 15;
+	await openModal();
+	try {
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
+		const tile = page.locator(SEEKER_DOM.boardTile).nth(HOVERED_INDEX);
+		await tile.scrollIntoViewIfNeeded();
+		await tile.hover();
+		await expect.poll(selectedRowIndex).toBe(HOVERED_INDEX);
+		expect(await selectedTileIndex()).toBe(HOVERED_INDEX);
+		expect(await isQueryFieldFocused()).toBe(true);
+		// WHEN the next search redraws the tiles under the mouse
+		const before = await tileTitles();
+		await page.keyboard.type(" battery");
+		await expect.poll(tileTitles, { timeout: RESULTS_TIMEOUT_MS }).not.toEqual(before);
+		await waitForResults();
+		await page.waitForTimeout(RESTING_POINTER_EVENT_MS);
+		// THEN Enter still opens the best result
+		expect(await selectedTileIndex()).toBe(0);
+		expect(await selectedRowIndex()).toBe(0);
+	} finally {
+		await closeModal();
+	}
+});
+
+/** How far e4 drags the divider left (widening the board). Small enough that the
  *  harness window's default list (640px) stays above the 400px list minimum. */
 const DIVIDER_DRAG_PX = 120;
 /** `DEFAULT_LIST_WIDTH_PX` in `src/result-board/list-board-divider.ts`. */
@@ -797,29 +786,18 @@ const WIDTH_TOLERANCE_PX = 2;
 /** Intermediate pointermoves, so the drag reads like a real one. */
 const DRAG_STEPS = 6;
 
-/** The drawn map's width: the panel lays the graph out for its canvas, so this changes only on a re-layout. */
-async function drawnMapWidth(): Promise<number> {
-	return Number(await page.locator(SEEKER_DOM.mapSvg).getAttribute("width"));
-}
-
-/** `SeekerSettings.resultMapListWidthPx` as saved in the plugin's data.json. */
+/** `SeekerSettings.resultBoardListWidthPx` as saved in the plugin's data.json. */
 function persistedListWidth(): Promise<number | null> {
 	return page.evaluate(async (pluginId) => {
 		const plugin = (window as unknown as { app: any }).app.plugins.plugins[pluginId];
 		const data = await plugin.loadData();
-		return data?.resultMapListWidthPx ?? null;
+		return data?.resultBoardListWidthPx ?? null;
 	}, PLUGIN_ID);
 }
 
-async function searchUntilMapReady(text: string): Promise<void> {
-	await page.keyboard.type(text);
-	await waitForResults();
-	await expect(page.locator(SEEKER_DOM.mapReady)).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
-}
-
 async function dragDividerBy(dx: number): Promise<void> {
-	const box = await page.locator(SEEKER_DOM.mapDivider).boundingBox();
-	if (box === null) throw new Error("result map divider has no layout box");
+	const box = await page.locator(SEEKER_DOM.boardDivider).boundingBox();
+	if (box === null) throw new Error("results board divider has no layout box");
 	const x = box.x + box.width / 2;
 	const y = box.y + box.height / 2;
 	await page.mouse.move(x, y);
@@ -828,23 +806,31 @@ async function dragDividerBy(dx: number): Promise<void> {
 	await page.mouse.up();
 }
 
-test("e4. result map divider: dragging widens the map and re-lays it out, keeps keyboard focus, and the width survives reopening", async () => {
-	const q = curatedQuery(MAP_TEST_QUERY_ID);
+/** How much of the board's width the first row of tiles takes. */
+async function tileRowWidth(): Promise<number> {
+	return page.locator(SEEKER_DOM.boardTile).evaluateAll((tiles) => {
+		const rects = tiles.map((tile) => tile.getBoundingClientRect());
+		const firstRow = rects.filter(({ top }) => Math.abs(top - rects[0].top) < 1);
+		return firstRow[firstRow.length - 1].right - firstRow[0].left;
+	});
+}
+
+test("e4. results board divider: dragging widens the board and its tiles use the room, keeps keyboard focus, and the width survives reopening", async () => {
 	await openModal();
 	let draggedWidth = 0;
 	try {
-		await searchUntilMapReady(q.text);
-		const defaultWidth = await drawnMapWidth();
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
+		const [defaultWidth, defaultRow] = [await boardWidth(), await tileRowWidth()];
 
 		await dragDividerBy(-DIVIDER_DRAG_PX);
-		// Re-laid out for the wider canvas (the SVG is rebuilt at the new size).
-		await expect.poll(drawnMapWidth).toBeGreaterThanOrEqual(defaultWidth + DIVIDER_DRAG_PX - WIDTH_TOLERANCE_PX);
-		draggedWidth = await drawnMapWidth();
+		await expect.poll(boardWidth).toBeGreaterThanOrEqual(defaultWidth + DIVIDER_DRAG_PX - WIDTH_TOLERANCE_PX);
+		draggedWidth = await boardWidth();
+		await expect.poll(tileRowWidth).toBeGreaterThan(defaultRow);
 
-		// The drag never took focus: the list keyboard still drives the map.
+		// The drag never took focus: the list keyboard still drives the board.
 		expect(await isQueryFieldFocused()).toBe(true);
 		await page.keyboard.press("ArrowDown");
-		await expect.poll(selectedMapNodeIndex).toBe("1");
+		await expect.poll(selectedTileIndex).toBe(1);
 		// Saved to data.json, not only held in memory.
 		await expect.poll(() => persistedListWidth()).toBeLessThan(DEFAULT_LIST_WIDTH_PX);
 	} finally {
@@ -853,14 +839,136 @@ test("e4. result map divider: dragging widens the map and re-lays it out, keeps 
 
 	await openModal();
 	try {
-		await searchUntilMapReady(q.text);
-		expect(await drawnMapWidth()).toBe(draggedWidth);
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
+		expect(await boardWidth()).toBe(draggedWidth);
 		// Double-click resets to the default split (also restores it for later tests).
-		await page.locator(SEEKER_DOM.mapDivider).dblclick();
-		await expect.poll(drawnMapWidth).toBeLessThan(draggedWidth);
+		await page.locator(SEEKER_DOM.boardDivider).dblclick();
+		await expect.poll(boardWidth).toBeLessThan(draggedWidth);
 	} finally {
 		await closeModal();
 	}
+});
+
+const MINUTE_MS = 60_000;
+const BOARD_FOLDER = "Harbour";
+/** Every default shape, two nested stacks, one long name, and all heat colors. */
+const BOARD_NOTES: ReadonlyArray<{ name: string; tags: string; ageMinutes: number }> = [
+	{ name: "Harbour crane budget", tags: "#decision", ageMinutes: 2 },
+	{ name: "Harbour quay repair plan", tags: "#important #action", ageMinutes: 25 },
+	{ name: "Harbour pilot rota", tags: "", ageMinutes: 8 },
+	{ name: "Harbour tide tables", tags: "#important", ageMinutes: 3000 },
+	{ name: "Harbour permit from the city", tags: "#wait", ageMinutes: 9000 },
+	{ name: "Harbour radar outage", tags: "#fail #decision #stuck", ageMinutes: 35 },
+	{ name: "Harbour lighthouse history", tags: "", ageMinutes: 40000 },
+	{ name: "Harbour crew handbook", tags: "#pinned", ageMinutes: 5000 },
+	{ name: "Harbour fuel supplier comparison with prices, contacts and delivery terms for the northern terminals", tags: "#action", ageMinutes: 45 },
+	{ name: "Harbour gate software", tags: "#stuck", ageMinutes: 700 },
+];
+const BOARD_QUERY = `harbour ${BOARD_FOLDER}/ `;
+
+async function createBoardNotes(): Promise<void> {
+	await page.evaluate(
+		async ({ pluginId, folder, notes, minuteMs }) => {
+			const app = (window as unknown as { app: any }).app;
+			await app.vault.createFolder(folder);
+			for (const { name, tags, ageMinutes } of notes) {
+				const mtime = Date.now() - ageMinutes * minuteMs;
+				await app.vault.create(`${folder}/${name}.md`, `${name}: what we know so far and what comes next at the harbour.\n\n${tags}\n`, { mtime, ctime: mtime });
+			}
+			const plugin = app.plugins.plugins[pluginId];
+			const isQueued = (): boolean => notes.every(({ name }) => plugin.dirtyQueue.has(`${folder}/${name}.md`));
+			while (!isQueued()) await new Promise((r) => setTimeout(r, 50));
+			await plugin.flushDirty();
+		},
+		{ pluginId: PLUGIN_ID, folder: BOARD_FOLDER, notes: BOARD_NOTES, minuteMs: MINUTE_MS },
+	);
+}
+
+const tileOf = (name: string) =>
+	page.locator(SEEKER_DOM.boardTile, { has: page.locator(SEEKER_DOM.boardTileTitle, { hasText: new RegExp(`^${name}`) }) });
+const shapesOf = (name: string): Promise<Array<string | null>> =>
+	tileOf(name).locator(SEEKER_DOM.attentionShape).evaluateAll((marks) => marks.map((mark) => mark.getAttribute("data-attention-shape")));
+
+async function openSettingsTab(): Promise<void> {
+	await page.evaluate((pluginId) => {
+		const app = (window as unknown as { app: any }).app;
+		app.setting.open();
+		app.setting.openTabById(pluginId);
+	}, PLUGIN_ID);
+	// The tab re-renders once (detaching every row) when its async index stats land;
+	// wait for the stats metrics so the rows below are the final ones.
+	await expect(page.locator(".seeker-settings .seeker-status-metric").first()).toBeVisible();
+}
+
+async function closeSettings(): Promise<void> {
+	await page.evaluate(() => (window as unknown as { app: any }).app.setting.close());
+}
+
+async function useTheme(theme: "obsidian" | "moonstone"): Promise<void> {
+	await page.evaluate((name) => (window as unknown as { app: any }).app.changeTheme(name), theme);
+}
+
+test.describe("GIVEN notes with the tags of the shape rules", () => {
+	test("e4b. results board: a tagged note shows its shapes and its title", async () => {
+		await createBoardNotes();
+		await openModal();
+		try {
+			await searchUntilBoardShows(BOARD_QUERY);
+			await expect(page.locator(SEEKER_DOM.boardTile)).toHaveCount(BOARD_NOTES.length);
+			await expect(tileOf("Harbour crane budget").locator(SEEKER_DOM.boardTileTitle)).toBeVisible();
+			expect(await shapesOf("Harbour crane budget")).toEqual(["diamond"]);
+			expect(await shapesOf("Harbour radar outage")).toEqual(["triangle", "diamond", "hexagon"]);
+			expect(await shapesOf("Harbour pilot rota")).toEqual([]);
+		} finally {
+			await closeModal();
+		}
+	});
+
+	test("e4c. settings, Shapes: an edited rule shows on the next search", async ({}, testInfo) => {
+		const setDecisionShape = async (from: string, to: string): Promise<void> => {
+			await openSettingsTab();
+			const rule = page.locator(SEEKER_DOM.shapeRule).nth(1);
+			await expect(rule.locator("select")).toHaveValue(from);
+			await rule.locator("select").selectOption(to);
+			await expect(() => page.locator(".seeker-shapes-intro").scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass();
+			await page.screenshot({ path: testInfo.outputPath(`settings-shapes-${to}.png`) });
+			await closeSettings();
+		};
+		await setDecisionShape("diamond", "star");
+		await openModal();
+		try {
+			await searchUntilBoardShows(BOARD_QUERY);
+			expect(await shapesOf("Harbour crane budget")).toEqual(["star"]);
+		} finally {
+			await closeModal();
+			await setDecisionShape("star", "diamond");
+		}
+	});
+
+	/** Looked at by a person; the only assertion is that the board shows. */
+	test("e4d. results board: screenshots", async ({}, testInfo) => {
+		const full = await viewport();
+		const shoot = async (name: string, query: string, size: { width: number; height: number }): Promise<void> => {
+			await page.setViewportSize(size);
+			await openModal();
+			await searchUntilBoardShows(query);
+			await page.screenshot({ path: testInfo.outputPath(`${name}.png`) });
+			await closeModal();
+		};
+		const LAPTOP = { width: 1440, height: 860 };
+		/** Just wide enough for the board (`src/result-board/board-visibility.ts`). */
+		const SMALLEST = { width: 1120, height: 700 };
+		try {
+			for (const theme of ["obsidian", "moonstone"] as const) {
+				await useTheme(theme);
+				await shoot(`${theme}-shapes`, BOARD_QUERY, LAPTOP);
+				await shoot(`${theme}-50-smallest`, "harbour", SMALLEST);
+			}
+		} finally {
+			await useTheme("obsidian");
+			await page.setViewportSize(full);
+		}
+	});
 });
 
 // ── Movable, resizable search window (src/search-window-frame.ts) ───────────
@@ -975,12 +1083,12 @@ test("w1. search window: dragging its top moves it, keeps typing focus and the a
 	}
 });
 
-test("w2. search window: each edge resizes it with the opposite edge fixed, the map follows, and it reopens at that size", async ({}, testInfo) => {
+test("w2. search window: each edge resizes it with the opposite edge fixed, the board follows, and it reopens at that size", async ({}, testInfo) => {
 	await openModal();
 	try {
-		await searchUntilMapReady("What does zipalign mean for a ROM?");
+		await searchUntilBoardShows(BOARD_TEST_QUERY);
 		const start = await windowRect();
-		const startMap = await drawnMapWidth();
+		const startBoard = await boardWidth();
 		// GIVEN the full viewport width, beyond the default 94%
 		await resizeWindowBy("right", FAR_PX, 0);
 		await resizeWindowBy("left", -FAR_PX, 0);
@@ -988,22 +1096,22 @@ test("w2. search window: each edge resizes it with the opposite edge fixed, the 
 		const wide = await windowRect();
 		expect(wide.left).toBe(0);
 		expect(wide.right).toBe(view.width);
-		// THEN the map was laid out again for the extra room
-		await expect.poll(drawnMapWidth).toBeGreaterThan(startMap + (view.width - start.width) - WIDTH_TOLERANCE_PX * 2);
+		// THEN the board got the extra room
+		await expect.poll(boardWidth).toBeGreaterThan(startBoard + (view.width - start.width) - WIDTH_TOLERANCE_PX * 2);
 		// WHEN the bottom is dragged down past the default maximum height
 		await resizeWindowBy("bottom", 0, FAR_PX);
 		const tall = await windowRect();
 		expect(tall.top).toBe(wide.top);
 		expect(tall.bottom).toBe(view.height - WINDOW_MARGIN_PX);
-		await page.screenshot({ path: testInfo.outputPath("window-large-map.png") });
-		// WHEN a bottom corner makes it narrower than the map needs
+		await page.screenshot({ path: testInfo.outputPath("window-large-board.png") });
+		// WHEN a bottom corner makes it narrower than the board needs
 		await resizeWindowBy("bottom-left", 500, -150);
 		const small = await windowRect();
 		expect(small.right).toBe(tall.right);
 		expect(small.left).toBe(500);
 		expect(small.bottom).toBe(tall.bottom - 150);
-		// THEN the list takes over from the map
-		await expect(page.locator(".seeker-map")).toBeHidden();
+		// THEN the list takes over from the board
+		await expect(page.locator(SEEKER_DOM.board)).toBeHidden();
 		await resizeWindowBy("bottom-right", -100, 20);
 		const last = await windowRect();
 		expect(last).toMatchObject({ left: small.left, top: small.top, right: small.right - 100, bottom: small.bottom + 20 });
@@ -1593,22 +1701,15 @@ test("e6d. similar notes panel: the note list hides from the popover or by dragg
 });
 
 test("e7. settings tab: shows the default direct-match rule", async ({}, testInfo) => {
-	await page.evaluate((pluginId) => {
-		const app = (window as unknown as { app: any }).app;
-		app.setting.open();
-		app.setting.openTabById(pluginId);
-	}, PLUGIN_ID);
+	await openSettingsTab();
 	try {
-		// The tab re-renders once (detaching every row) when its async index stats land;
-		// wait for the stats metrics so the rows below are the final ones.
-		await expect(page.locator(".seeker-settings .seeker-status-metric").first()).toBeVisible();
 		const ruleRow = page.locator(".seeker-direct-rule").first();
 		await expect(ruleRow.locator("input").first()).toHaveValue("^tid_.*_e$");
 		// A late re-render of the tab was seen to detach the row mid-scroll: retry on the fresh row.
 		await expect(() => ruleRow.scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass();
 		await page.screenshot({ path: testInfo.outputPath("settings-direct-matches.png") });
 	} finally {
-		await page.evaluate(() => (window as unknown as { app: any }).app.setting.close());
+		await closeSettings();
 	}
 });
 

@@ -1,6 +1,5 @@
-// The cluster graph painter, host-agnostic: the search modal's result map
-// (result-map-panel.ts) hosts it beside the list, and any other host (e.g. a
-// sidebar view) can construct it with just a parent element + callbacks.
+// The cluster graph painter, host-agnostic: a host (the Similar notes panel,
+// similar-notes-view.ts) constructs it with just a parent element + callbacks.
 // result-cluster-model.ts computes the graph; this module fetches vectors + lays
 // out only AFTER the host has painted (ResultMapLoader), drops stale loads, paints
 // the SVG (rings, edges, centre node, nodes, labels) and reports node hover/click.
@@ -9,8 +8,7 @@
 // (result-map-tuning.ts) re-lay out the drawn results from their kept vectors —
 // no re-fetch — and so does relayout() (the host calls it on a resize).
 //
-// Host concerns stay with the host: when the graph fits, the modal width class,
-// the list/map divider, where focus goes (see result-map-panel.ts for the modal).
+// Host concerns stay with the host: when the graph fits, its divider.
 //
 // The pure parts (stale-drop loader, label choice/placement, colour slot) are
 // exported for unit tests; the DOM class is covered by the real-Obsidian e2e.
@@ -144,7 +142,7 @@ const GUIDE_RING_RELEVANCES = [1, 0.5, 0] as const;
 export type ResultMapState = 'loading' | 'ready' | 'empty' | 'error';
 
 // The host's words for what the graph shows: the centre node is whatever the
-// host ranks against (the modal's query, a sidebar's active note).
+// host ranks against (e.g. the active note).
 export interface ResultMapGraphCopy {
     // Header title, also the SVG's accessible name.
     title: string;
@@ -168,9 +166,6 @@ export interface ResultMapGraphCallbacks {
     setTuning(options: ClusterGraphOptions): void;
     // The user settled on a tuning value: save it.
     persistTuning(): void;
-    // The tuning popover closed while one of its controls had focus: move focus
-    // where the host wants it.
-    restoreFocus(): void;
     // Host-only controls at the top of the tuning popover (see TuningPopoverDeps).
     buildTuningExtension?(container: HTMLElement): TuningPopoverExtension;
 }
@@ -234,7 +229,6 @@ export class ResultMapGraph {
                 this.relayout();
             },
             persist: () => this.callbacks.persistTuning(),
-            restoreFocus: () => this.callbacks.restoreFocus(),
             buildExtension: buildTuningExtension ? container => buildTuningExtension(container) : undefined,
         });
         this.canvasEl = this.el.createDiv({ cls: 'seeker-map-canvas' });
@@ -248,12 +242,6 @@ export class ResultMapGraph {
             options: () => this.callbacks.tuning(),
         });
         this.setVisible(false);
-    }
-
-    // Does a mousedown on `target` need to take focus (a tuning slider/dropdown)?
-    // For hosts that swallow every other mousedown to keep focus elsewhere.
-    takesPointerFocus(target: EventTarget | null): boolean {
-        return this.tuningPopover.takesPointerFocus(target);
     }
 
     // Shows the graph and draws `results` once their vectors and layout are ready

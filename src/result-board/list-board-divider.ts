@@ -1,27 +1,24 @@
-// The drag handle on the result map's left edge: resizes the list/map split.
+// The drag handle on the results board's left edge: resizes the list/board split.
 //
-// The LIST width is what we store (SeekerSettings.resultMapListWidthPx), not the
-// map's: the map takes whatever the (wider) modal has left, so by default the list
-// keeps today's 640px and every extra pixel goes to the map, and one saved value
+// The LIST width is what we store (SeekerSettings.resultBoardListWidthPx), not the
+// board's: the board takes whatever the (wider) modal has left, so by default the list
+// keeps its 640px and every extra pixel goes to the board, and one saved value
 // stays sensible on a smaller window (CSS min-widths shrink it, see styles.css).
 //
-// WHY-NOT re-lay out on every pointermove: a re-layout runs the force simulation
-// (~20 ms), which would make the drag stutter. During the drag only the CSS split
-// moves (the old drawing stays, clipped or with spare room); on release the panel
-// re-lays out once for the new size.
+// The board follows the drag by itself: it watches its own size.
 //
 // Pure parts (clamp, persisted-value repair) are exported for unit tests; the DOM
 // class is covered by the real-Obsidian e2e.
 
-// Today's list width: the default split keeps the list exactly as it was.
+// The list's width in a window without a board: the default split keeps it.
 export const DEFAULT_LIST_WIDTH_PX = 640;
 // Below this the result rows truncate titles to a few words.
 export const MIN_LIST_WIDTH_PX = 400;
-// Below this the graph is too cramped to tell groups apart.
+// Below this the board has less than three columns of tiles.
 export const MIN_BOARD_WIDTH_PX = 320;
 
 // The list width a drag may set inside a row `bodyWidthPx` wide: the list keeps
-// MIN_LIST_WIDTH_PX and the map MIN_BOARD_WIDTH_PX. If the row cannot fit both, the
+// MIN_LIST_WIDTH_PX and the board MIN_BOARD_WIDTH_PX. If the row cannot fit both, the
 // list's minimum wins (the CSS min-widths decide the overflow, not this).
 export function clampListWidth(desiredPx: number, bodyWidthPx: number): number {
     const max = bodyWidthPx - MIN_BOARD_WIDTH_PX;
@@ -39,9 +36,9 @@ export function listWidthFromPersisted(persisted: unknown): number {
 }
 
 export interface ListBoardDividerDeps {
-    // The saved list width (SeekerSettings.resultMapListWidthPx).
+    // The saved list width (SeekerSettings.resultBoardListWidthPx).
     listWidth(): number;
-    // A drag (or reset) settled on a new width: keep it in memory, save it, re-lay out.
+    // A drag (or reset) settled on a new width: keep it in memory and save it.
     commit(listWidthPx: number): void;
 }
 
@@ -60,7 +57,7 @@ export class ListBoardDivider {
     // The drag in progress; null when idle.
     private drag: DividerDrag | null = null;
 
-    // `boardEl` holds the handle on its left edge; `bodyEl` is the list + map row,
+    // `boardEl` holds the handle on its left edge; `bodyEl` is the list + board row,
     // which carries the CSS variables the split reads.
     constructor(private readonly boardEl: HTMLElement, private readonly bodyEl: HTMLElement, private readonly deps: ListBoardDividerDeps) {
         this.el = boardEl.createDiv({
@@ -69,7 +66,7 @@ export class ListBoardDivider {
                 role: 'separator',
                 'aria-orientation': 'vertical',
                 // Obsidian shows aria-label as the hover tooltip (a title would double it).
-                'aria-label': 'Drag to resize the map · double-click to reset',
+                'aria-label': 'Drag to resize the board · double-click to reset',
             },
         });
         // One source for the minimums: the CSS min-widths read these.
@@ -98,7 +95,7 @@ export class ListBoardDivider {
         if (e.button !== 0) return;
         // Keeps focus in the query field (↑/↓/Enter keep working): a canceled
         // pointerdown suppresses the compatibility mousedown and its focus move, so
-        // the map's own mousedown guard never sees this press (e4 catches a regression).
+        // the board's own mousedown guard never sees this press (e4 catches a regression).
         e.preventDefault();
         this.el.setPointerCapture(e.pointerId);
         const width = this.renderedListWidth();

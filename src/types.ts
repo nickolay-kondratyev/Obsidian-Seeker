@@ -646,27 +646,19 @@ export interface SeekerSettings {
     // presentation; applies to the next time the search modal opens.
     altOpenLocation: AltOpenLocation;
 
-    // Desktop-only result map (result-map-panel.ts): a graph beside the search
-    // results that groups similar notes and places the most relevant nearest the
-    // centre. ON by default (human-approved 2026-10-26). OFF = no graph, no vector
-    // fetch, today's modal width. Ignored on mobile (never drawn there), so a
-    // synced value is harmless. Pure presentation; applies on the next modal open.
-    showResultMap: boolean;
+    // Desktop-only results board (result-board/): a tile per result beside the
+    // search modal's list, colored by how recently the note was touched. ON by
+    // default. OFF = no board, list-only modal width. Ignored on mobile (never
+    // drawn there), so a synced value is harmless. Pure presentation; applies on
+    // the next modal open.
+    showResultBoard: boolean;
 
-    // The result map's clustering + layout knobs, tuned live from the map's own
-    // controls popover (result-map-tuning.ts) — deliberately NOT in the settings tab:
-    // tuning needs instant visual feedback. Always COMPLETE in live settings:
-    // settingsFromPersisted repairs whatever was persisted (see
-    // completeClusterGraphOptions for why a partial object is a bug). Replace the
-    // object on change, never mutate it (DEFAULT_SETTINGS holds a shared one).
-    resultMapTuning: ClusterGraphOptions;
-
-    // The result list's width beside the map, set by dragging the list/map divider
-    // (list-board-divider.ts). The LIST's width, not the map's: the map takes the
-    // rest of the wider modal, so the default keeps today's 640px list. Synced like
+    // The result list's width beside the board, set by dragging the divider
+    // (list-board-divider.ts). The LIST's width, not the board's: the board takes the
+    // rest of the wider modal, so the default keeps the 640px list. Synced like
     // every setting; a value saved on a wider monitor is clamped per window by the
     // CSS min-widths. Repaired by settingsFromPersisted (listWidthFromPersisted).
-    resultMapListWidthPx: number;
+    resultBoardListWidthPx: number;
 
     // The shape rules: tag -> shape + color, outermost first (`src/attention-markers/`).
     // Read and change them only through AttentionMarkerSettings, which tells its
@@ -680,10 +672,12 @@ export interface SeekerSettings {
     // Repaired by settingsFromPersisted (unknown value → default).
     similarNotesMode: SimilarityMode;
 
-    // The similar-notes panel's clustering + layout knobs: the SAME options type,
-    // limits and defaults as resultMapTuning, but a SEPARATE stored value (human
-    // requirement: the panel's look is tuned independently of the search modal's
-    // map). Same completeness rule as resultMapTuning; replace, never mutate.
+    // The similar-notes graph's clustering + layout knobs, tuned live from the graph's
+    // own controls popover (result-map-tuning.ts) — deliberately NOT in the settings
+    // tab: tuning needs instant visual feedback. Always COMPLETE in live settings:
+    // settingsFromPersisted repairs whatever was persisted (see
+    // completeClusterGraphOptions for why a partial object is a bug). Replace the
+    // object on change, never mutate it (DEFAULT_SETTINGS holds a shared one).
     similarNotesGraphTuning: ClusterGraphOptions;
 
     // The similar-notes panel's note list under the graph (similar-notes-split.ts).
@@ -848,9 +842,8 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     redactReport: true,        // ON: salted tokens for paths/titles/queries in the generated report — the share-safe default for a file made to be pasted into a public issue; see field comment
     showHotkeyHints: true,     // ON: show the modal footer keyboard-hint bar + result counter; OFF = full-results-only modal
     altOpenLocation: 'tab',    // ⌘/Ctrl open target (tab/split/window); 'tab' preserves the historical background-new-tab fan-out. New key, no migration: Object.assign backfills
-    showResultMap: true,       // ON: desktop result-map graph beside the results (human-approved 2026-10-26). New key, no migration: settingsFromPersisted backfills
-    resultMapTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the model's named defaults. New nested key, no migration: settingsFromPersisted completes it field by field
-    resultMapListWidthPx: DEFAULT_LIST_WIDTH_PX, // today's 640px list; the map gets the extra width. New key, no migration: settingsFromPersisted backfills + repairs it
+    showResultBoard: true,     // ON: desktop results board beside the results
+    resultBoardListWidthPx: DEFAULT_LIST_WIDTH_PX, // the 640px list; the board gets the extra width. settingsFromPersisted repairs it
     attentionMarkers: [...DEFAULT_ATTENTION_MARKERS], // the 7 shape rules. New key, no migration: settingsFromPersisted seeds it only when absent
     similarNotesMode: DEFAULT_SIMILARITY_MODE, // similar-notes panel: best-chunk match. New key, no migration: settingsFromPersisted repairs it
     similarNotesGraphTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the panel's own copy of the map knobs. New nested key, no migration: completed field by field
@@ -861,7 +854,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     folderAliases: [],         // no folder aliases until the user adds one. New key, no migration: settingsFromPersisted sanitizes it
     sidecarEnabled: true,      // ON (hidden) per the 2026-06-19 ratification; vault-file index persistence for iOS-eviction survival + cross-device sync; only Index location stays user-facing; seeds on next reindex — see field comment
     sidecarIndexLocation: 'config', // hidden literal '.obsidian/plugins/seeker/index'; 'visible' = vault-root 'Seeker Index/' for split-config Obsidian Sync; see field comment
-    settingsRev: 12,           // current schema rev; bump alongside a migration in main.ts onload (rev 12 = 2026-10-30 Recency ranking ON by default)
+    settingsRev: 13,           // current schema rev; bump alongside a migration in migrateSettings (rev 13 = 2026-12-26 results board replaces the result map)
 };
 
 // One-time settings migrations, keyed on the persisted settingsRev. Applied to the
@@ -969,11 +962,22 @@ export function migrateSettings(raw: Partial<SeekerSettings>): Partial<SeekerSet
         raw.recencyEpsilon = 0.04;
         raw.recencyHalfLifeDays = 180;
     }
+    // Rev 13 (2026-12-26 results board replaces the search result map): the two settings
+    // that the board also has keep their value under the new name; the map's tuning goes.
+    // The Similar notes graph has its own tuning, which stays.
+    if (fromRev < 13) {
+        const legacy = raw as { showResultMap?: boolean; resultMapListWidthPx?: number; resultMapTuning?: unknown };
+        if (raw.showResultBoard === undefined && legacy.showResultMap !== undefined) raw.showResultBoard = legacy.showResultMap;
+        if (raw.resultBoardListWidthPx === undefined && legacy.resultMapListWidthPx !== undefined) raw.resultBoardListWidthPx = legacy.resultMapListWidthPx;
+        delete legacy.showResultMap;
+        delete legacy.resultMapListWidthPx;
+        delete legacy.resultMapTuning;
+    }
     // Never DOWNGRADE the stamp: a data.json synced from a device running a newer
-    // Seek (rev 13+) must keep its rev, or this older build stamps it back to 12 and
+    // Seek (rev 14+) must keep its rev, or this older build stamps it back to 13 and
     // the newer device re-runs its migrations on next load (conditional default
     // moves misfire on second application).
-    raw.settingsRev = Math.max(fromRev, 12);
+    raw.settingsRev = Math.max(fromRev, 13);
     return raw;
 }
 
@@ -985,8 +989,7 @@ export function settingsFromPersisted(raw: Partial<SeekerSettings>): SeekerSetti
     const settings: SeekerSettings = Object.assign({}, DEFAULT_SETTINGS, migrateSettings(raw));
     // Object.assign is shallow: a persisted partial tuning object would replace the
     // default one wholesale and leave fields undefined, so complete it per field.
-    settings.resultMapTuning = completeClusterGraphOptions(raw.resultMapTuning);
-    settings.resultMapListWidthPx = listWidthFromPersisted(raw.resultMapListWidthPx);
+    settings.resultBoardListWidthPx = listWidthFromPersisted(raw.resultBoardListWidthPx);
     settings.attentionMarkers = attentionMarkersFromPersisted(raw.attentionMarkers);
     settings.similarNotesGraphTuning = completeClusterGraphOptions(raw.similarNotesGraphTuning);
     settings.similarNotesMode = isSimilarityMode(raw.similarNotesMode) ? raw.similarNotesMode : DEFAULT_SIMILARITY_MODE;

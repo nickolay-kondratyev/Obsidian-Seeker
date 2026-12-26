@@ -1,10 +1,10 @@
 // Simple-search modal view: the activation indicator turns on only for
 // simple-search queries (filters included), turns off for other/blank queries,
-// and the result map is suppressed while simple-search results show and restored
-// afterwards. Results paint without waiting on the map/vector loader.
+// and the results board is suppressed while simple-search results show and restored
+// afterwards. Results paint without waiting for the board.
 //
 // Modal-internals level (no DOM): the modal's real search path drives the view
-// state; a fake result map records the suppression calls so we can assert the
+// state; a fake results board records the suppression calls so we can assert the
 // on/off/restore transitions and their order relative to result painting.
 
 import 'fake-indexeddb/auto';
@@ -27,7 +27,7 @@ const MENTION_NOTE = 'Mention.md';
 const PLAIN_NOTE = 'Plain.md';
 const SIMPLE_RULE: DirectMatchRule[] = [{ pattern: '^tid_.*_e$', field: 'id', simpleSearch: true }];
 
-interface FakeResultMap {
+interface FakeResultBoard {
     setSuppressed: ReturnType<typeof vi.fn>;
     clear: ReturnType<typeof vi.fn>;
     show: ReturnType<typeof vi.fn>;
@@ -43,7 +43,7 @@ interface ModalInternals {
     beginInFlight(): void;
     endInFlight(): void;
     simpleSearchActive: boolean;
-    resultMap: FakeResultMap | null;
+    resultBoard: FakeResultBoard | null;
 }
 
 let s: Scenario;
@@ -51,7 +51,7 @@ let s: Scenario;
 function makeModal(ready = false): {
     modal: ModalInternals;
     rendered: ScoredChunk[][];
-    map: FakeResultMap;
+    board: FakeResultBoard;
     events: string[];
 } {
     const rendered: ScoredChunk[][] = [];
@@ -75,14 +75,14 @@ function makeModal(ready = false): {
     });
     modal.beginInFlight = vi.fn();
     modal.endInFlight = vi.fn();
-    const map: FakeResultMap = {
+    const board: FakeResultBoard = {
         setSuppressed: vi.fn((suppressed: boolean) => { events.push(`setSuppressed:${suppressed}`); }),
         clear: vi.fn(() => { events.push('clear'); }),
         show: vi.fn(() => { events.push('show'); }),
         destroy: vi.fn(),
     };
-    modal.resultMap = map;
-    return { modal, rendered, map, events };
+    modal.resultBoard = board;
+    return { modal, rendered, board, events };
 }
 
 function clearSettleTimer(modal: ModalInternals): void {
@@ -107,32 +107,32 @@ describe('GIVEN a cold model and a simple-search rule', () => {
     });
     afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
 
-    it('WHEN the query is a simple-search id THEN the indicator turns on and the map is suppressed before results paint', async () => {
+    it('WHEN the query is a simple-search id THEN the indicator turns on and the board is suppressed before results paint', async () => {
         const h = makeModal();
 
         await h.modal.runSearch(SIMPLE_ID);
 
         expect(h.modal.simpleSearchActive).toBe(true);
-        expect(h.map.setSuppressed).toHaveBeenLastCalledWith(true);
-        expect(h.map.clear).not.toHaveBeenCalled();
+        expect(h.board.setSuppressed).toHaveBeenLastCalledWith(true);
+        expect(h.board.clear).not.toHaveBeenCalled();
         expect(h.events).toEqual(['setSuppressed:true', 'renderResults']);
         expect(h.rendered).toHaveLength(1);
         expect(h.rendered[0].map(r => r.note_path)).toEqual([ID_NOTE, MENTION_NOTE, PLAIN_NOTE]);
         expect(s.embedder.embedCalls).toEqual([]);
     });
 
-    it('WHEN the simple-search id is combined with a filter THEN the indicator stays on and the map stays suppressed', async () => {
+    it('WHEN the simple-search id is combined with a filter THEN the indicator stays on and the board stays suppressed', async () => {
         const h = makeModal();
 
         await h.modal.runSearch(`${SIMPLE_ID} #action`);
 
         expect(h.modal.simpleSearchActive).toBe(true);
-        expect(h.map.setSuppressed).toHaveBeenLastCalledWith(true);
+        expect(h.board.setSuppressed).toHaveBeenLastCalledWith(true);
         expect(h.rendered).toHaveLength(1);
         expect(h.rendered[0].map(r => r.note_path)).toEqual([ID_NOTE, MENTION_NOTE]);
     });
 
-    it('WHEN a filter-only query follows a simple search THEN the indicator turns off and the map is restored', async () => {
+    it('WHEN a filter-only query follows a simple search THEN the indicator turns off and the board is restored', async () => {
         const h = makeModal();
         await h.modal.runSearch(SIMPLE_ID);
         h.events.length = 0;
@@ -141,13 +141,13 @@ describe('GIVEN a cold model and a simple-search rule', () => {
         await h.modal.runSearch('#action');
 
         expect(h.modal.simpleSearchActive).toBe(false);
-        expect(h.map.setSuppressed).toHaveBeenLastCalledWith(false);
+        expect(h.board.setSuppressed).toHaveBeenLastCalledWith(false);
         expect(h.events).toEqual(['setSuppressed:false', 'renderResults']);
         expect(h.rendered).toHaveLength(1);
         expect(s.embedder.embedCalls).toEqual([]);
     });
 
-    it('WHEN the query is cleared THEN the indicator turns off and the map is restored', async () => {
+    it('WHEN the query is cleared THEN the indicator turns off and the board is restored', async () => {
         const h = makeModal();
         await h.modal.runSearch(SIMPLE_ID);
         h.events.length = 0;
@@ -179,7 +179,7 @@ describe('GIVEN a warm model and a simple-search rule', () => {
     });
     afterEach(async () => { await s.teardown(); vi.useRealTimers(); });
 
-    it('WHEN a hybrid query follows a simple search THEN the indicator turns off, the map is restored, and search stays hybrid', async () => {
+    it('WHEN a hybrid query follows a simple search THEN the indicator turns off, the board is restored, and search stays hybrid', async () => {
         const h = makeModal(true);
         await h.modal.runSearch(SIMPLE_ID);
         h.events.length = 0;
@@ -188,7 +188,7 @@ describe('GIVEN a warm model and a simple-search rule', () => {
         await h.modal.runSearch('gardening');
 
         expect(h.modal.simpleSearchActive).toBe(false);
-        expect(h.map.setSuppressed).toHaveBeenLastCalledWith(false);
+        expect(h.board.setSuppressed).toHaveBeenLastCalledWith(false);
         expect(h.events).toEqual(['setSuppressed:false', 'renderResults']);
         expect(s.embedder.embedCalls).toHaveLength(1);
         expect(h.rendered).toHaveLength(1);

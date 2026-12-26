@@ -810,7 +810,7 @@ export class PillQueryField {
         // for a press here; the click toggles the menu.
         // WHY-NOT aria-haspopup="listbox": the dropdown is not an ARIA listbox (no
         // option roles / aria-activedescendant), so the icon is a plain disclosure
-        // button — aria-expanded only, like the result map's "Tune map" button.
+        // button — aria-expanded only, like the graph's "Tune map" button.
         this.magEl = this.rootEl.createDiv({ cls: 'seeker-mag', attr: { role: 'button', 'aria-label': 'Add filter', 'aria-expanded': 'false' } });
         setIcon(this.magEl, 'search');
         setTooltip(this.magEl, 'Add filter');

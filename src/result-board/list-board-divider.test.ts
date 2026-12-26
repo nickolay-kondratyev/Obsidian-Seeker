@@ -1,4 +1,4 @@
-// Pure parts of the list/map divider: the drag clamp and the persisted-width repair.
+// Pure parts of the list/board divider: the drag clamp and the persisted-width repair.
 // The DOM handle is covered by the real-Obsidian e2e (e4 in e2e/search.e2e.ts).
 
 import { describe, it, expect } from 'vitest';
@@ -19,7 +19,7 @@ describe('clampListWidth', () => {
         expect(clampListWidth(MIN_LIST_WIDTH_PX - 50, BODY_WIDTH)).toBe(MIN_LIST_WIDTH_PX);
     });
 
-    it('stops the list where the map would drop below its minimum', () => {
+    it('stops the list where the board would drop below its minimum', () => {
         expect(clampListWidth(BODY_WIDTH, BODY_WIDTH)).toBe(BODY_WIDTH - MIN_BOARD_WIDTH_PX);
     });
 

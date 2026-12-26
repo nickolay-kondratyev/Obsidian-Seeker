@@ -4015,6 +4015,14 @@ export class SearchOrchestrator {
         return rows;
     }
 
+    // When the user last had the note in hand: the newer of last opened and last modified,
+    // in epoch ms. undefined when neither is known. The open times are the ones in memory:
+    // see refreshOpenHistory.
+    lastTouchedMs(path: string): number | undefined {
+        const times = [this.openHistory?.lastOpenedMs(path), this.liveModifiedMs(path)].filter((time) => time !== undefined);
+        return times.length === 0 ? undefined : Math.max(...times);
+    }
+
     // The file's CURRENT mtime from the vault, not the indexed one: an edit made
     // outside Obsidian should count (for `opened-after:` and the tag browse order)
     // before the index catches up. undefined when the path is no longer a file.
