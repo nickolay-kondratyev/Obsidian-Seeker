@@ -24,7 +24,7 @@ import { ResultMapGraph, type ResultMapGraphCopy } from './result-map-graph';
 import type { TuningPopoverExtension } from './result-map-tuning';
 import { isSimilarityMode, type SimilarityMode } from './similar-notes';
 import { SimilarNotesController, type SimilarNotesEmptyReason, type SimilarNotesState } from './similar-notes-controller';
-import { noteTitle } from './search-modal';
+import { noteTitle } from './note-title';
 import { GraphListDivider, type ListSplit } from './similar-notes-split';
 
 export const SIMILAR_NOTES_VIEW_TYPE = 'seeker-similar-notes';
@@ -63,7 +63,7 @@ export interface SimilarNotesViewDeps {
     settings: SeekerSettings;
     saveSettings(): Promise<void>;
     logger: Pick<SeekerLogger, 'appendError'>;
-    // Mobile shows the list only (the graph is desktop-only, like the result map).
+    // Mobile shows the list only (the graph is desktop-only).
     isMobile: boolean;
 }
 
@@ -256,8 +256,6 @@ export class SimilarNotesView extends ItemView {
             tuning: () => settings.similarNotesGraphTuning,
             setTuning: options => { settings.similarNotesGraphTuning = options; },
             persistTuning: () => this.persistSettings(),
-            // Nothing in the panel needs focus back; the sidebar keeps it.
-            restoreFocus: () => {},
             buildTuningExtension: container => this.buildPanelControls(container),
         });
     }

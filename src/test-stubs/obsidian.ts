@@ -38,6 +38,10 @@ export class Notice {
     hide(): void {}
 }
 export function setIcon(_el: HTMLElement, _iconId: string): void {}
+// The parts of Obsidian's CachedMetadata that a search result's tags come from.
+export function getAllTags(cache: { tags?: Array<{ tag: string }>; frontmatter?: { tags?: string[] } }): string[] | null {
+    return [...(cache.tags ?? []).map(({ tag }) => tag), ...(cache.frontmatter?.tags ?? []).map(tag => `#${tag}`)];
+}
 export function setTooltip(_el: HTMLElement, _tooltip: string): void {}
 
 // Class stubs for the values search-modal.ts binds at MODULE LOAD (`class

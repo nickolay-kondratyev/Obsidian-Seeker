@@ -1271,25 +1271,16 @@
     overflow-wrap: anywhere;
 }
 
-/* ---- result map: desktop graph beside the list ----
+/* ---- results board: desktop tiles beside the list (src/result-board/) ----
  *
- * The graph (`.seeker-map` and its `.seeker-map-*` parts, result-map-graph.ts)
- * is host-agnostic: its rules below must not assume the search modal. Modal
- * layout (the row, the widths) is scoped to `.seeker-modal` / `.seeker-body`;
- * the divider (`.seeker-map-divider`) is only ever built by result-map-panel.ts,
- * the graph's modal host.
- *
- * Only built on desktop with the Show result map setting on; then the list and
- * the map share `.seeker-body`, a row under the query field. The modal widens
- * (`.seeker-has-map`, toggled by the panel) whenever the window is wide enough —
- * from open, through every state (the map shows a placeholder without results),
- * so the query field never jumps sideways. A narrower window keeps today's
- * min(640px, 94vw). The list keeps its own width
- * (--seeker-list-width: 640px by default, set by dragging the divider —
- * result-map-divider.ts) and the map takes ALL the extra width. The 1600px cap
- * keeps an ultra-wide window from stretching the graph into a thin band.
- * MIN_WINDOW_WIDTH_FOR_MAP_PX (result-map-panel.ts) derives from the 94vw. */
-.seeker-modal.seeker-has-map.modal {
+ * Only built on desktop with the Show results board setting on; then the list and
+ * the board share `.seeker-body`, a row under the query field. The modal widens
+ * (`.seeker-has-board`, toggled by the panel) whenever the window is wide enough —
+ * from open, through every state, so the query field never jumps sideways. A
+ * narrower window keeps min(640px, 94vw). The list keeps its own width
+ * (--seeker-list-width: 640px by default, set by dragging the divider) and the
+ * board takes ALL the extra width. board-visibility.ts repeats the 94vw. */
+.seeker-modal.seeker-has-board.modal {
     width: min(1600px, 94vw);
 }
 
@@ -1302,60 +1293,127 @@
 .seeker-body > .seeker-results {
     min-width: 0;
 }
-/* While the map shows, the list holds the dragged width; on a window too narrow
-   for it, it shrinks down to its minimum before the map does. The --seeker-*-width
-   variables are set on .seeker-body by result-map-divider.ts (the one source of
-   the minimums). Map-less, the list fills the row as before. */
-.seeker-modal.seeker-has-map .seeker-body > .seeker-results {
+/* While the board shows, the list holds the dragged width; on a window too narrow
+   for it, it shrinks down to its minimum before the board does. The --seeker-*-width
+   variables are set on .seeker-body by list-board-divider.ts (the one source of
+   the minimums). Without a board, the list fills the row as before. */
+.seeker-modal.seeker-has-board .seeker-body > .seeker-results {
     flex: 0 1 var(--seeker-list-width, 640px);
     min-width: var(--seeker-list-min-width, 400px);
 }
-/* Simple search suppresses the map/divider (result-map-panel.ts) but keeps the
+/* Simple search suppresses the board and its divider but keeps the
    wide modal, so the query field doesn't jump: the list takes the full body. */
-.seeker-modal.seeker-has-map.seeker-map-suppressed .seeker-body > .seeker-results {
+.seeker-modal.seeker-has-board.seeker-board-suppressed .seeker-body > .seeker-results {
     flex: 1 1 auto;
     min-width: 0;
 }
-/* A short result list would squash the map into a strip; give the row a floor
+/* A short result list would squash the board into a strip; give the row a floor
    (capped so a short window still fits the field and footer). */
-.seeker-modal.seeker-has-map .seeker-body {
+.seeker-modal.seeker-has-board .seeker-body {
     min-height: min(440px, 56vh);
 }
 
 /* In a moved or resized window, or below the Visit History explanation, that floor is only a wish: a zero-width spacer asks
    for it, but the row still shrinks to the room there is, so the footer stays visible. */
-.seeker-modal.seeker-has-map:is(.is-placed, :has(.seeker-visits-panel)) .seeker-body {
+.seeker-modal.seeker-has-board:is(.is-placed, :has(.seeker-visits-panel)) .seeker-body {
     min-height: 0;
 }
-.seeker-modal.seeker-has-map:is(.is-placed, :has(.seeker-visits-panel)):not(.is-height-set) .seeker-body::before {
+.seeker-modal.seeker-has-board:is(.is-placed, :has(.seeker-visits-panel)):not(.is-height-set) .seeker-body::before {
     content: "";
     flex: none;
     width: 0;
     height: min(440px, 56vh);
 }
 
-/* The map's share of the modal's list + map row. */
-.seeker-body > .seeker-map {
-    flex: 1 1 0;
-    min-width: var(--seeker-map-min-width, 320px);
-    border-left: 1px solid var(--background-modifier-border);
-}
-
-.seeker-map {
-    /* Anchors the tuning popover. */
+/* The board's share of the row. */
+.seeker-board {
     position: relative;
+    flex: 1 1 0;
+    min-width: var(--seeker-board-min-width, 320px);
+    border-left: 1px solid var(--background-modifier-border);
+    background: var(--background-secondary);
+}
+/* Out of the flow: the tiles must not make the search window taller. The room for the
+   scroll bar is always kept, so the tile size does not depend on whether it shows. */
+.seeker-board-scroller {
+    position: absolute;
+    inset: 0;
+    /* BOARD_PADDING_PX in result-board-panel.ts */
+    padding: 6px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+}
+.seeker-board-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    text-align: center;
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+    /* The divider lies below it. */
+    pointer-events: none;
+}
+/* Columns and side are set by result-board-panel.ts. */
+.seeker-board-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--seeker-board-columns, 1), var(--seeker-board-tile-side, 0));
+    grid-auto-rows: var(--seeker-board-tile-side, 0);
+    /* TILE_GAP_PX in board-grid.ts */
+    gap: 3px;
+}
+/* Its colors come from the note's last touch, the same in both themes. board-tile-layout.ts
+   repeats the padding, the line height and the gap below the shapes. */
+.seeker-board-tile {
     display: flex;
     flex-direction: column;
-    min-height: 0;
-    background: var(--background-secondary);
-    /* Labels and nodes are pointer targets but never text to select. */
+    align-items: center;
+    gap: 3px;
+    padding: 4px;
+    overflow: hidden;
+    border-radius: var(--radius-s);
+    cursor: pointer;
     user-select: none;
 }
+.seeker-board-tile-marks {
+    flex: none;
+    line-height: 0;
+}
+.seeker-board-tile-title {
+    align-self: stretch;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-family: var(--font-interface);
+    font-size: 12px;
+    line-height: 14px;
+}
+.seeker-board-tile.is-selected {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 0;
+    /* The ring must stand out from a tile of a similar color. */
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+/* The light edge: a dark shape would vanish on a cold (dark blue) tile. */
+.seeker-attention-marks {
+    /* A redraw replaces the shapes: a press on one would then lose its click. The tile takes it. */
+    pointer-events: none;
+    overflow: visible;
+    filter: drop-shadow(0 0 0.75px rgba(255, 255, 255, 0.9));
+}
+/* The dark edge: a light shape stands out on any tile. */
+.seeker-attention-mark-halo {
+    stroke: rgba(0, 0, 0, 0.55);
+}
 
-/* The list/map divider: an invisible 8px grab strip over the map's left border.
-   Inside the map (not between the two) so it never covers the list's scrollbar.
+/* The list/board divider: an invisible 8px grab strip over the board's left border.
+   Inside the board (not between the two) so it never covers the list's scrollbar.
    Hover / drag paints the border in the accent colour. */
-.seeker-map-divider {
+.seeker-board-divider {
     position: absolute;
     top: 0;
     bottom: 0;
@@ -1366,7 +1424,7 @@
     cursor: col-resize;
     touch-action: none;
 }
-.seeker-map-divider::before {
+.seeker-board-divider::before {
     content: "";
     position: absolute;
     top: 0;
@@ -1376,9 +1434,21 @@
     background: transparent;
     transition: background-color 120ms ease;
 }
-.seeker-map-divider:hover::before,
-.seeker-map-divider.is-dragging::before {
+.seeker-board-divider:hover::before,
+.seeker-board-divider.is-dragging::before {
     background: var(--interactive-accent);
+}
+
+/* ---- result map: the cluster graph of the Similar notes panel (result-map-graph.ts) ---- */
+.seeker-map {
+    /* Anchors the tuning popover. */
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--background-secondary);
+    /* Labels and nodes are pointer targets but never text to select. */
+    user-select: none;
 }
 
 /* Title left, tuning icon right. */
@@ -1540,11 +1610,6 @@
     border: 1px solid var(--background-modifier-border);
     border-radius: var(--radius-m);
     box-shadow: var(--shadow-s);
-}
-/* A low window: the popover scrolls instead of being cut off (40px top + 8px gap). */
-.seeker-modal.is-placed .seeker-map-tuning {
-    max-height: calc(100% - 48px);
-    overflow-y: auto;
 }
 .seeker-map-tuning-title {
     font-size: var(--font-ui-smaller);
@@ -2165,7 +2230,7 @@
 }
 
 /* The graph/list divider: an invisible 8px grab strip over the graph's bottom
-   border. Inside the graph (like the modal's .seeker-map-divider) so it never
+   border. Inside the graph (like the modal's .seeker-board-divider) so it never
    covers the list's scrollbar, sits on the panel's bottom edge with the list
    hidden, and hides with the graph. No z-index: it paints over the canvas (later
    in the DOM) but under the tuning popover (z-index 1), which can reach the
@@ -2257,6 +2322,27 @@
 }
 .seeker-settings .seeker-folder-alias-error:empty {
     display: none;
+}
+
+/* Settings → Shapes: a rule row has no name, its inputs say it all, so they get
+   the whole width. */
+.seeker-settings .seeker-shapes-intro {
+    margin-bottom: var(--size-4-2);
+}
+.seeker-settings .seeker-shape-rule .setting-item-info {
+    display: none;
+}
+.seeker-settings .seeker-shape-rule .setting-item-control {
+    flex: 1;
+}
+.seeker-settings .seeker-shape-rule input.seeker-shape-rule-tags {
+    flex: 1;
+    min-width: 0;
+}
+/* "Move out" on the first rule, "Move in" on the last one. */
+.seeker-settings .seeker-shape-rule .extra-setting-button.is-disabled {
+    opacity: 0.3;
+    pointer-events: none;
 }
 
 /* Custom search commands manager modal (custom-search-commands-modal.ts):

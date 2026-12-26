@@ -5,7 +5,7 @@
 // surface. Section order is intentional — Index leads (the one operational concern),
 // relevance recedes behind a disclosure fronted by a teaching pipeline diagram, and
 // the model/compute story gets a home. Section IA, top→bottom:
-//   Index → Relevance → Display → Commands → Model & performance → Reset → About
+//   Index → Relevance → Direct matches → Folder aliases → Display → Shapes → Commands → Model & performance → Reset → About
 //
 // Built native: Obsidian `Setting` rows + a few custom DOM helpers (segmented control,
 // status card, pipeline diagram, progress row), all styled from theme CSS variables in
@@ -32,6 +32,7 @@ import { collectIndexableFiles } from './indexable-file';
 import { ACTIVE_MODEL_SPEC } from './model-registry';
 import { ModelDraft } from './model-draft';
 import type { ModelCandidate } from './model-validate';
+import { ShapesSettingsSection } from './shapes-settings-section';
 import { progressLabel, type IndexProgressEvent } from './index-progress';
 
 // User-selectable embedding model is HIDDEN for now: we only ship the default model
@@ -198,6 +199,7 @@ export class SeekerSettingTab extends PluginSettingTab {
     private modelAdvancedOpen = false;
     private modelResetConfirm = false;
     private readonly draft: ModelDraft;
+    private shapes: ShapesSettingsSection;
     // Live DOM refs for the disclosure, repointed on every render (same pattern as
     // progressFillEl): the pieces that must change WITHOUT a full rerender. A rerender
     // on a keystroke, or when an async pooling detection lands, rebuilds the DOM and
@@ -222,6 +224,7 @@ export class SeekerSettingTab extends PluginSettingTab {
     constructor(app: App, private plugin: SeekerPlugin) {
         super(app, plugin);
         this.draft = this.newModelDraft();
+        this.shapes = new ShapesSettingsSection(plugin.attentionMarkers);
     }
 
     display(): void {
@@ -238,6 +241,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         this.renderDirectMatches(containerEl);
         this.renderFolderAliases(containerEl);
         this.renderDisplay(containerEl);
+        this.shapes.render(containerEl.createDiv());
         this.renderCommands(containerEl);
         this.renderModel(containerEl);
         this.renderReset(containerEl);
@@ -997,13 +1001,13 @@ export class SeekerSettingTab extends PluginSettingTab {
             .setDesc('Displays a keyboard hint bar under results in the results modal.')
             .addToggle(t => t.setValue(this.s.showHotkeyHints).onChange(async v => { this.s.showHotkeyHints = v; await this.save(); }));
 
-        // Desktop-only: the modal never draws the map on mobile, so the row would
+        // Desktop-only: the modal never draws the board on mobile, so the row would
         // be a control that does nothing there.
         if (!isMobilePlatform()) {
             new Setting(containerEl)
-                .setName('Show result map')
-                .setDesc('Shows a map beside the results: notes that are alike share a colour, and the most relevant sit nearest the centre. Needs a wide window.')
-                .addToggle(t => t.setValue(this.s.showResultMap).onChange(async v => { this.s.showResultMap = v; await this.save(); }));
+                .setName('Show results board')
+                .setDesc('Shows a tile for each result beside the list, in the same order: green for notes you opened or changed in the last hour, blue for older ones, with the shapes from “Shapes” below. Needs a wide window.')
+                .addToggle(t => t.setValue(this.s.showResultBoard).onChange(async v => { this.s.showResultBoard = v; await this.save(); }));
 
             // Desktop-only as well: the mobile search window is fixed.
             new Setting(containerEl)
@@ -1471,6 +1475,9 @@ export class SeekerSettingTab extends PluginSettingTab {
                     Object.assign(this.s, DEFAULT_SETTINGS);
                     if (modelOverride) this.s.modelOverride = modelOverride;
                     this.plugin.registerCustomSearchCommands();
+                    this.plugin.attentionMarkers.notifyReset();
+                    // A fresh section: "Undo remove" must not add an old rule to the defaults.
+                    this.shapes = new ShapesSettingsSection(this.plugin.attentionMarkers);
                     this.plugin.resetSearchWindow();
                     await this.save();
                     this.resetConfirm = false;

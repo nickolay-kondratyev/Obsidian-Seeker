@@ -314,8 +314,8 @@ interface ClusterLabels {
 
 // Average-linkage agglomerative clustering: repeatedly merge the pair of clusters
 // with the highest mean pairwise cosine, stopping once that best mean is below `cut`.
-// CEILING: naive O(n³) — every round recomputes all cluster-pair means. Fine at the
-// modal's n = 50 (~0.2 ms measured); noticeable around n ≈ 300. Upgrade path: the
+// CEILING: naive O(n³) — every round recomputes all cluster-pair means. Fine at
+// n = 50 (~0.2 ms measured); noticeable around n ≈ 300. Upgrade path: the
 // Lance–Williams update on a cluster-distance matrix (O(n²) per merge).
 function averageLinkage(sim: SimilarityMatrix, cut: number): ClusterLabels {
     const { n, values } = sim;

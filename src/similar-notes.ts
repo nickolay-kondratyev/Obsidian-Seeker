@@ -129,7 +129,7 @@ function comparePaths(a: string, b: string): number {
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
-// Shape a hit like a search result so the result-map consumers
+// Shape a hit like a search result so the graph's consumers
 // (buildClusterGraph, SearchOrchestrator.resultVectors) take it unchanged.
 // content is '' (frame-lite, like rank() output before hydration): the panel
 // shows titles only. Dense-only, so dense = hybrid = denseRaw = the cosine and

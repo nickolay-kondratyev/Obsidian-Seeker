@@ -9,8 +9,8 @@
 // separate flag (SeekerSettings.similarNotesListCollapsed) so showing the list
 // again restores the share it had before.
 //
-// WHY-NOT re-lay out on every pointermove: same as the modal's divider
-// (result-map-divider.ts) — the force run (~20 ms) would stutter the drag. During
+// WHY-NOT re-lay out on every pointermove: the force run (~20 ms) would stutter the
+// drag. During
 // the drag only the CSS split moves; the host re-lays out once on release.
 //
 // Pure parts (drag decision, persisted-value repair) are exported for unit tests;
@@ -97,7 +97,7 @@ export class GraphListDivider {
     private drag: DividerDrag | null = null;
 
     // `mapEl` (the graph) holds the handle on its bottom edge — inside the graph,
-    // like the modal's divider, so it never covers the list's scrollbar and hides
+    // like the search window's divider, so it never covers the list's scrollbar and hides
     // with the graph; `listEl` is the list below it.
     constructor(
         private readonly mapEl: HTMLElement,

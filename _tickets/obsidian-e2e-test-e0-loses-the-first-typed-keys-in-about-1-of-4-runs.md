@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-26T21:44:10Z
 id: tid_2307_e
 title: "Obsidian e2e test e0 loses the first typed keys in about 1 of 4 runs"
-status: open
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-26T14:51:25Z
-status_updated_iso: 2026-12-26T14:51:25Z
+status_updated_iso: 2026-12-26T21:44:10Z
 type: bug
 priority: 2
 assignee: CC_WITH-nickolaykondratyev

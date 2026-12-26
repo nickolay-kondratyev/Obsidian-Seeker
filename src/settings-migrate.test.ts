@@ -7,9 +7,10 @@
 
 import { describe, it, expect } from 'vitest';
 import { migrateSettings, settingsFromPersisted, DEFAULT_SETTINGS, type SeekerSettings } from './types';
-import { DEFAULT_LIST_WIDTH_PX } from './result-map-divider';
+import { DEFAULT_LIST_WIDTH_PX } from './result-board/list-board-divider';
 import { DEFAULT_CLUSTER_GRAPH_OPTIONS, type ClusterGraphOptions } from './result-cluster-model';
 import type { SimilarityMode } from './similar-notes';
+import { DEFAULT_ATTENTION_MARKERS } from './attention-markers/attention-marker';
 import { DEFAULT_LIST_SHARE } from './similar-notes-split';
 
 describe('migrateSettings — rev 5 defaults ratification', () => {
@@ -28,7 +29,7 @@ describe('migrateSettings — rev 5 defaults ratification', () => {
         expect(raw.sidecarEnabled).toBe(true);
         expect(raw.navTitleBoost).toBe(0.5); // 0.8 (old default) → 0.5 (new Default stage)
         expect(raw.recencyEpsilon).toBe(0.04); // 0.02 (old tiebreaker) → 0 (rev 5, Off) → 0.04 (rev 12, Default stage)
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('preserves a hand-tuned navTitleBoost / recencyEpsilon (only the exact old default is moved)', () => {
@@ -37,7 +38,7 @@ describe('migrateSettings — rev 5 defaults ratification', () => {
         expect(raw.navTitleBoost).toBe(0.7);
         expect(raw.recencyEpsilon).toBe(0.05);
         expect(raw.sidecarEnabled).toBe(true); // the unconditional boolean flips still apply
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('does not re-touch the rev-5 fields of an install already at rev 5 (advances to the latest rev)', () => {
@@ -45,7 +46,7 @@ describe('migrateSettings — rev 5 defaults ratification', () => {
         migrateSettings(raw);
         expect(raw.navTitleBoost).toBe(0.8);    // not remapped — already past rev 5
         expect(raw.sidecarEnabled).toBe(false); // not forced — already past rev 5
-        expect(raw.settingsRev).toBe(12);        // later clauses (rev-6 rename, rev-7 props) still advance the rev
+        expect(raw.settingsRev).toBe(13);        // later clauses (rev-6 rename, rev-7 props) still advance the rev
     });
 
     it('gives a fresh/empty data.json (treated as rev 1) the rev-5 baseline', () => {
@@ -56,7 +57,7 @@ describe('migrateSettings — rev 5 defaults ratification', () => {
         expect(raw.sidecarEnabled).toBe(true);
         expect(raw.navTitleBoost).toBe(0.5); // undefined → new default
         expect(raw.recencyEpsilon).toBe(0.04); // rev 5 sets Off, rev 12 moves Off → Default
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('still applies the rev-2 denseWeight surgery for a pre-bound install (plus the rev-5 flips)', () => {
@@ -65,7 +66,7 @@ describe('migrateSettings — rev 5 defaults ratification', () => {
         expect(raw.denseWeight).toBeUndefined(); // empirical-max value dropped → rev-2 default takes over
         expect(raw.navTitleBoost).toBe(0.5);     // rev-5 flips also apply (rev 1 < 5)
         expect(raw.synonymExpansion).toBe(true);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('mutates and returns the same object (onload relies on the mutation)', () => {
@@ -83,14 +84,14 @@ describe('migrateSettings — rev 6 debugMode→showScores rename', () => {
         migrateSettings(raw);
         expect(raw.showScores).toBe(false);
         expect((raw as { debugMode?: boolean }).debugMode).toBeUndefined(); // orphan key dropped
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('carries debugMode:true into showScores:true', () => {
         const raw = { settingsRev: 5, debugMode: true } as Partial<SeekerSettings>;
         migrateSettings(raw);
         expect(raw.showScores).toBe(true);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('does not clobber an already-persisted showScores with the legacy key', () => {
@@ -104,7 +105,7 @@ describe('migrateSettings — rev 6 debugMode→showScores rename', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 5 };
         migrateSettings(raw);
         expect(raw.showScores).toBeUndefined(); // falls through to DEFAULT_SETTINGS.showScores in onload
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 });
 
@@ -139,21 +140,21 @@ describe('migrateSettings — rev 7 searchableProperties default ON', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 6, searchableProperties: false };
         migrateSettings(raw);
         expect(raw.searchableProperties).toBe(true);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('turns it ON for an install that never persisted the key', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 6 };
         migrateSettings(raw);
         expect(raw.searchableProperties).toBe(true);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('does not re-flip an install already at rev 7 (a deliberate later OFF survives)', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 7, searchableProperties: false };
         migrateSettings(raw);
         expect(raw.searchableProperties).toBe(false); // past rev 7 — the user's choice is preserved
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 });
 
@@ -164,37 +165,37 @@ describe('migrateSettings — rev 8 denseWeight 0.80→0.85 re-eval', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 7, denseWeight: 0.80 };
         migrateSettings(raw);
         expect(raw.denseWeight).toBe(0.85);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('preserves a hand-tuned denseWeight (only the exact old default 0.80 is moved)', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 7, denseWeight: 0.90 };
         migrateSettings(raw);
         expect(raw.denseWeight).toBe(0.90);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('leaves an unpersisted denseWeight undefined (→ new DEFAULT_SETTINGS 0.85 in onload)', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 7 };
         migrateSettings(raw);
         expect(raw.denseWeight).toBeUndefined();
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('does not re-move a deliberate later 0.80 for an install already at rev 8', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 8, denseWeight: 0.80 };
         migrateSettings(raw);
         expect(raw.denseWeight).toBe(0.80); // past rev 8 — the user's choice is preserved
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('never DOWNGRADES the rev stamp of a data.json written by a newer Seek', () => {
-        // Cross-device sync hazard: a rev-13+ data.json loaded by this older build
+        // Cross-device sync hazard: a rev-14+ data.json loaded by this older build
         // must keep its stamp, or the newer device re-runs its migrations on next
         // load (conditional default moves misfire on second application).
-        const raw: Partial<SeekerSettings> = { settingsRev: 13, denseWeight: 0.70, recencyHalfLifeDays: 270 };
+        const raw: Partial<SeekerSettings> = { settingsRev: 14, denseWeight: 0.70, recencyHalfLifeDays: 270 };
         migrateSettings(raw);
-        expect(raw.settingsRev).toBe(13);            // not stamped back to 12
+        expect(raw.settingsRev).toBe(14);            // not stamped back to 13
         expect(raw.denseWeight).toBe(0.70);          // and no rev<8 migration re-fired
         expect(raw.recencyHalfLifeDays).toBe(270);   // nor the rev-9 half-life move
     });
@@ -210,14 +211,14 @@ describe('migrateSettings — rev 9 Recency High half-life 270→90', () => {
         migrateSettings(raw);
         expect(raw.recencyHalfLifeDays).toBe(90);
         expect(raw.recencyEpsilon).toBe(0.1); // ε was never the problem — untouched
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('leaves Off/Default installs (180) alone — only the exact old High value moves', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 8, recencyEpsilon: 0.04, recencyHalfLifeDays: 180 };
         migrateSettings(raw);
         expect(raw.recencyHalfLifeDays).toBe(180);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('leaves an unpersisted half-life undefined (→ DEFAULT_SETTINGS 180 in onload)', () => {
@@ -225,7 +226,7 @@ describe('migrateSettings — rev 9 Recency High half-life 270→90', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 8, recencyEpsilon: 0.1 };
         migrateSettings(raw);
         expect(raw.recencyHalfLifeDays).toBeUndefined();
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('does not re-move a deliberate later 270 for an install already at rev 9', () => {
@@ -233,7 +234,7 @@ describe('migrateSettings — rev 9 Recency High half-life 270→90', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 9, recencyEpsilon: 0.1, recencyHalfLifeDays: 270 };
         migrateSettings(raw);
         expect(raw.recencyHalfLifeDays).toBe(270); // past rev 9 — the user's choice is preserved
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('leaves a pre-rev-5 install that hits the rev-5, rev-9 and rev-12 recency clauses on the coherent Default stage', () => {
@@ -283,7 +284,7 @@ describe('migrateSettings — rev 12 Recency ranking ON by default', () => {
     it('stamps rev 12', () => {
         const raw: Partial<SeekerSettings> = { settingsRev: 11 };
         migrateSettings(raw);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('ships the Default stage in DEFAULT_SETTINGS', () => {
@@ -309,14 +310,14 @@ describe('migrateSettings — rev 10 performanceMode key dropped', () => {
         const raw: Legacy = { settingsRev: 9, performanceMode: true };
         migrateSettings(raw);
         expect(raw.performanceMode).toBeUndefined();
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('is a no-op for an install that never persisted the key', () => {
         const raw: Legacy = { settingsRev: 9 };
         migrateSettings(raw);
         expect('performanceMode' in raw).toBe(false);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 });
 
@@ -328,7 +329,7 @@ describe('migrateSettings — rev 11 debug model override keys dropped', () => {
         migrateSettings(raw);
         expect('modelRepoOverride' in raw).toBe(false);
         expect('modelRevisionOverride' in raw).toBe(false);
-        expect(raw.settingsRev).toBe(12);
+        expect(raw.settingsRev).toBe(13);
     });
 
     it('does not synthesize a modelOverride (the old keys lacked dim/pooling) and leaves a real one alone', () => {
@@ -339,76 +340,78 @@ describe('migrateSettings — rev 11 debug model override keys dropped', () => {
         const current: Legacy = { settingsRev: 11, modelOverride: override };
         migrateSettings(current);
         expect(current.modelOverride).toEqual(override);
-        expect(current.settingsRev).toBe(12);
+        expect(current.settingsRev).toBe(13);
     });
 });
 
-describe('settingsFromPersisted — result map toggle backfill', () => {
-    // GIVEN a data.json saved by a build that predates the result map
-    const persistedBeforeResultMap = (): Partial<SeekerSettings> => ({ settingsRev: 11, showHotkeyHints: false });
+describe('settingsFromPersisted — results board toggle backfill', () => {
+    // GIVEN a data.json saved by a build that predates the results board and the map before it
+    const persistedBeforeResultBoard = (): Partial<SeekerSettings> => ({ settingsRev: 11, showHotkeyHints: false });
 
-    it('fills showResultMap with its default (ON) for an install that never persisted it', () => {
-        expect(settingsFromPersisted(persistedBeforeResultMap()).showResultMap).toBe(true);
+    it('fills showResultBoard with its default (ON) for an install that never persisted it', () => {
+        expect(settingsFromPersisted(persistedBeforeResultBoard()).showResultBoard).toBe(true);
     });
 
-    it('keeps an explicitly persisted showResultMap OFF', () => {
-        expect(settingsFromPersisted({ ...persistedBeforeResultMap(), showResultMap: false }).showResultMap).toBe(false);
+    it('keeps an explicitly persisted showResultBoard OFF', () => {
+        expect(settingsFromPersisted({ ...persistedBeforeResultBoard(), showResultBoard: false }).showResultBoard).toBe(false);
     });
 
     it('keeps the other persisted values of the older settings object', () => {
-        expect(settingsFromPersisted(persistedBeforeResultMap()).showHotkeyHints).toBe(false);
+        expect(settingsFromPersisted(persistedBeforeResultBoard()).showHotkeyHints).toBe(false);
     });
 });
 
-describe('settingsFromPersisted — result map list width backfill', () => {
-    // GIVEN a data.json saved by a build that predates the draggable divider
-    const persistedBeforeDivider = (): Partial<SeekerSettings> => ({ settingsRev: 11, showResultMap: true });
+describe('settingsFromPersisted — results board list width backfill', () => {
+    // GIVEN a data.json without a dragged width
+    const persistedBeforeDivider = (): Partial<SeekerSettings> => ({ settingsRev: 13, showResultBoard: true });
 
-    it('fills resultMapListWidthPx with the default for an install that never persisted it', () => {
-        expect(settingsFromPersisted(persistedBeforeDivider()).resultMapListWidthPx).toBe(DEFAULT_LIST_WIDTH_PX);
+    it('fills resultBoardListWidthPx with the default for an install that never persisted it', () => {
+        expect(settingsFromPersisted(persistedBeforeDivider()).resultBoardListWidthPx).toBe(DEFAULT_LIST_WIDTH_PX);
     });
 
     it('keeps a persisted list width', () => {
-        expect(settingsFromPersisted({ ...persistedBeforeDivider(), resultMapListWidthPx: 720 }).resultMapListWidthPx).toBe(720);
+        expect(settingsFromPersisted({ ...persistedBeforeDivider(), resultBoardListWidthPx: 720 }).resultBoardListWidthPx).toBe(720);
     });
 
     it('repairs a corrupt persisted list width to the default', () => {
-        const corrupt = { ...persistedBeforeDivider(), resultMapListWidthPx: 'wide' as unknown as number };
-        expect(settingsFromPersisted(corrupt).resultMapListWidthPx).toBe(DEFAULT_LIST_WIDTH_PX);
+        const corrupt = { ...persistedBeforeDivider(), resultBoardListWidthPx: 'wide' as unknown as number };
+        expect(settingsFromPersisted(corrupt).resultBoardListWidthPx).toBe(DEFAULT_LIST_WIDTH_PX);
     });
 });
 
-describe('settingsFromPersisted — result map tuning backfill', () => {
-    // GIVEN a data.json saved by a build that predates the map tuning controls
-    const persistedBeforeTuning = (): Partial<SeekerSettings> => ({ settingsRev: 11, showResultMap: true });
-    // A partial tuning object, as an older or hand-edited data.json could hold. The
-    // explicit undefined is the spread pitfall (neighbours: undefined → NaN → no edges).
-    const partialTuning = (): Partial<SeekerSettings> => ({
-        ...persistedBeforeTuning(),
-        resultMapTuning: { cutPercentile: 70, neighbours: undefined } as unknown as ClusterGraphOptions,
+describe('migrateSettings — rev 13 the results board replaces the search result map', () => {
+    type Legacy = Partial<SeekerSettings> & { showResultMap?: boolean; resultMapListWidthPx?: number; resultMapTuning?: ClusterGraphOptions };
+    const TUNED: ClusterGraphOptions = { cutPercentile: 90, neighbours: 4, radiusMode: 'score', radialStrength: 0.3, linkStrength: 0.9 };
+    // GIVEN a data.json of the last build with the map, with nothing at its default
+    const persistedWithMap = (): Legacy => ({
+        settingsRev: 12, showResultMap: false, resultMapListWidthPx: 720, resultMapTuning: { ...TUNED }, similarNotesGraphTuning: { ...TUNED },
     });
 
-    it('fills resultMapTuning with the model defaults for an install that never persisted it', () => {
-        expect(settingsFromPersisted(persistedBeforeTuning()).resultMapTuning).toEqual(DEFAULT_CLUSTER_GRAPH_OPTIONS);
+    it('a map that was OFF gives a board that is OFF', () => {
+        expect(settingsFromPersisted(persistedWithMap()).showResultBoard).toBe(false);
     });
 
-    it('completes a partial persisted tuning object field by field', () => {
-        expect(settingsFromPersisted(partialTuning()).resultMapTuning).toEqual({ ...DEFAULT_CLUSTER_GRAPH_OPTIONS, cutPercentile: 70 });
+    it('a dragged list width is kept', () => {
+        expect(settingsFromPersisted(persistedWithMap()).resultBoardListWidthPx).toBe(720);
     });
 
-    it('keeps a fully persisted tuning object as-is', () => {
-        const tuned: ClusterGraphOptions = { cutPercentile: 90, neighbours: 4, radiusMode: 'score', radialStrength: 0.3, linkStrength: 0.9 };
-        expect(settingsFromPersisted({ ...persistedBeforeTuning(), resultMapTuning: tuned }).resultMapTuning).toEqual(tuned);
+    it('the old keys are gone', () => {
+        const live = settingsFromPersisted(persistedWithMap());
+        expect(Object.keys(live).filter(key => key.startsWith('resultMap') || key === 'showResultMap')).toEqual([]);
     });
 
-    it('never hands out the DEFAULT_SETTINGS tuning object itself (it is shared)', () => {
-        expect(settingsFromPersisted(persistedBeforeTuning()).resultMapTuning).not.toBe(DEFAULT_SETTINGS.resultMapTuning);
+    it('the tuning of the Similar notes graph is untouched', () => {
+        expect(settingsFromPersisted(persistedWithMap()).similarNotesGraphTuning).toEqual(TUNED);
+    });
+
+    it('a new value wins over an old one', () => {
+        expect(settingsFromPersisted({ ...persistedWithMap(), showResultBoard: true }).showResultBoard).toBe(true);
     });
 });
 
 describe('settingsFromPersisted — similar-notes panel settings backfill', () => {
     // GIVEN a data.json saved by a build that predates the similar-notes panel
-    const persistedBeforePanel = (): Partial<SeekerSettings> => ({ settingsRev: 11, showResultMap: true });
+    const persistedBeforePanel = (): Partial<SeekerSettings> => ({ settingsRev: 11, showHotkeyHints: true });
 
     it('fills similarNotesMode with best-chunk for an install that never persisted it', () => {
         expect(settingsFromPersisted(persistedBeforePanel()).similarNotesMode).toBe('best-chunk');
@@ -432,9 +435,14 @@ describe('settingsFromPersisted — similar-notes panel settings backfill', () =
         expect(settingsFromPersisted(partial).similarNotesGraphTuning).toEqual({ ...DEFAULT_CLUSTER_GRAPH_OPTIONS, neighbours: 4 });
     });
 
-    it('keeps the panel tuning independent of the search modal\'s resultMapTuning', () => {
-        const tunedModal = { ...persistedBeforePanel(), resultMapTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS, cutPercentile: 60 } };
-        expect(settingsFromPersisted(tunedModal).similarNotesGraphTuning).toEqual(DEFAULT_CLUSTER_GRAPH_OPTIONS);
+    it('does not take over the tuning of the removed search result map', () => {
+        const tunedMap = { ...persistedBeforePanel(), resultMapTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS, cutPercentile: 60 } };
+        expect(settingsFromPersisted(tunedMap).similarNotesGraphTuning).toEqual(DEFAULT_CLUSTER_GRAPH_OPTIONS);
+    });
+
+    it('keeps a fully persisted panel tuning as-is', () => {
+        const tuned: ClusterGraphOptions = { cutPercentile: 90, neighbours: 4, radiusMode: 'score', radialStrength: 0.3, linkStrength: 0.9 };
+        expect(settingsFromPersisted({ ...persistedBeforePanel(), similarNotesGraphTuning: tuned }).similarNotesGraphTuning).toEqual(tuned);
     });
 
     it('never hands out the DEFAULT_SETTINGS panel tuning object itself (it is shared)', () => {
@@ -520,5 +528,15 @@ describe('settingsFromPersisted — folderAliases', () => {
     it('GIVEN a non-array value THEN falls back to an empty list', () => {
         const corrupt = { alias: 'cth/', folder: 'comm-to-human/' } as unknown as SeekerSettings['folderAliases'];
         expect(settingsFromPersisted({ folderAliases: corrupt }).folderAliases).toEqual([]);
+    });
+});
+
+describe('attentionMarkers — the shape rules (new key, no migration clause)', () => {
+    it('gives an install that never saved shapes the default rules', () => {
+        expect(settingsFromPersisted({ settingsRev: 12 }).attentionMarkers).toEqual(DEFAULT_ATTENTION_MARKERS);
+    });
+
+    it('keeps an emptied list empty', () => {
+        expect(settingsFromPersisted({ settingsRev: 12, attentionMarkers: [] }).attentionMarkers).toEqual([]);
     });
 });

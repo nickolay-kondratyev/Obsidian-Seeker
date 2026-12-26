@@ -8,7 +8,7 @@
 // PillQueryField) that serializes committed operator pills + free text back to
 // the inline-filter query string the search pipeline already parses.
 
-import { App, Modal, Notice, Platform, TFile, MarkdownView, MarkdownRenderer, Component, Scope, setIcon } from 'obsidian';
+import { App, Modal, Notice, Platform, TFile, MarkdownView, MarkdownRenderer, Component, Scope, getAllTags, setIcon } from 'obsidian';
 import type { ScoredChunk, SearchEntry, ClickEntry, SeekerSettings } from './types';
 import type { RecentSearches } from './recents';
 import { MATCH_STRENGTH_MIN_NOTES } from './types';
@@ -32,7 +32,11 @@ import { CanvasResultOpener } from './canvas-open';
 import { ImageResultOpener, referrersOf, embedLineFor, type ImageOpenTarget } from './image-open';
 import { isIndexableImageExtension, isIndexableImagePath } from './image-file';
 import { isMobilePlatform } from './platform';
-import { ResultMapPanel, resultMapAvailable } from './result-map-panel';
+import { boardTiles, type BoardTile } from './result-board/board-tiles';
+import { resultBoardAvailable } from './result-board/board-visibility';
+import { ResultBoardPanel } from './result-board/result-board-panel';
+import { noteTitle } from './note-title';
+import { pointerMoved } from './pointer-moved';
 import { SearchWindowFrame } from './search-window-frame';
 import type { SearchWindowStore } from './search-window-geometry';
 import { formatLocalIsoWithOffset } from './local-iso-time';
@@ -139,15 +143,6 @@ function fmtCreated(iso: string | null): string {
     return `${y}-${mo}-${day}`;
 }
 
-// The note's display title: the file basename without extension. Deliberately
-// NOT chunk.title — that's the hierarchical "Note > H1 > H2" embed string (with
-// aliases appended); the heading part is shown separately as the breadcrumb.
-// Shared with the similar-notes panel (similar-notes-view.ts).
-export function noteTitle(notePath: string): string {
-    const base = notePath.split('/').pop() ?? notePath;
-    return base.replace(/\.md$/i, '');
-}
-
 // Wrap every query-term hit in the RENDERED snippet in a <mark>. Runs on the
 // wrapper AFTER MarkdownRenderer resolves — matching over text nodes keeps the
 // decoration orthogonal to markdown structure (a hit inside a rendered link or
@@ -237,11 +232,6 @@ interface SeekerResultRow {
     lastReferrer: string;
 }
 
-// Chromium also sends a mousemove when content appears under a pointer that rests.
-function pointerMoved(e: MouseEvent): boolean {
-    return e.movementX !== 0 || e.movementY !== 0;
-}
-
 function sameFiles(a: readonly ScoredChunk[], b: readonly ScoredChunk[]): boolean {
     return a.length === b.length && a.every((r, i) => r.note_path === b[i].note_path);
 }
@@ -286,9 +276,9 @@ export class SeekerSearchModal extends Modal {
     // back the field's value suggestions.
     private suggester: SuggestEngine | null = null;
     private resultsEl: HTMLElement | null = null;
-    // Desktop result map beside the list (result-map-panel.ts). Null when this
-    // modal never shows one (mobile, or the Show result map setting is off).
-    private resultMap: ResultMapPanel | null = null;
+    // Desktop results board beside the list. Null when this modal never shows one
+    // (mobile, or the Show results board setting is off).
+    private resultBoard: ResultBoardPanel | null = null;
     // Fixed-position container for the version-stale banner, between the field and the
     // results. Rendered into (empty + refill) so re-renders keep their place; collapses
     // to nothing via `.seeker-banner-slot:empty { display: none }` when there's no banner.
@@ -434,9 +424,9 @@ export class SeekerSearchModal extends Modal {
         // Optional (absent in tests / headless) — null disables both capture
         // and the resting-state rows.
         private recents: RecentSearches | null = null,
-        // Persists the (live, shared) settings object — used by the result map's
-        // tuning popover. Optional (absent in tests / headless): tuning then lasts
-        // only for this session.
+        // Persists the (live, shared) settings object — used by the
+        // divider between the list and the board. Optional (absent in tests /
+        // headless): the dragged width then lasts only for this session.
         private saveSettings: (() => Promise<void>) | null = null,
         // Where the user left the desktop window (per-device localStorage). Optional
         // (absent in tests / headless): the window then has no drag handles.
@@ -563,29 +553,24 @@ export class SeekerSearchModal extends Modal {
         this.simpleSearchChip.createSpan({ cls: 'seeker-simple-chip-detail', text: SIMPLE_SEARCH_INDICATOR_DETAIL });
         this.simpleSearchChip.toggle(this.simpleSearchActive);
 
-        // With the result map, the list and the map share a row (.seeker-body);
+        // With the results board, the list and the board share a row (.seeker-body);
         // without it the list stays a direct child of the content, exactly as before.
-        const mapAvailable = resultMapAvailable({ isMobile: isMobilePlatform(), showResultMap: this.settings.showResultMap });
-        const listParent = mapAvailable ? contentEl.createDiv({ cls: 'seeker-body' }) : contentEl;
+        const boardAvailable = resultBoardAvailable({ isMobile: isMobilePlatform(), showResultBoard: this.settings.showResultBoard });
+        const listParent = boardAvailable ? contentEl.createDiv({ cls: 'seeker-body' }) : contentEl;
         this.resultsEl = listParent.createDiv({ cls: 'seeker-results' });
-        if (mapAvailable) {
-            this.resultMap = new ResultMapPanel(listParent, this.modalEl, {
-                onNodeHover: i => this.selectFromMap(i),
-                onNodeClick: (i, e) => {
+        if (boardAvailable) {
+            this.resultBoard = new ResultBoardPanel(listParent, this.modalEl, {
+                onTileHover: i => this.selectFromBoard(i),
+                onTileClick: (i, e) => {
                     const r = this.currentResults[i];
                     if (r) this.activateResult(r, i + 1, e);
                 },
-                fetchVectors: results => this.orchestrator.resultVectors(results),
-                reportFailure: (context, e) => void this.logger.appendError(context, e).catch(() => {}),
-                tuning: () => this.settings.resultMapTuning,
-                setTuning: options => { this.settings.resultMapTuning = options; },
-                listWidth: () => this.settings.resultMapListWidthPx,
-                setListWidth: px => { this.settings.resultMapListWidthPx = px; },
-                persistSettings: () => void this.saveSettings?.().catch(e => this.logger.appendError('result-map:save', e).catch(() => {})),
-                focusQuery: () => this.field?.focus(),
+                listWidth: () => this.settings.resultBoardListWidthPx,
+                setListWidth: px => { this.settings.resultBoardListWidthPx = px; },
+                persistSettings: () => void this.saveSettings?.().catch(e => this.logger.appendError('result-board:save', e).catch(() => {})),
             });
-            // A deep-linked simple-search query was classified before the map existed.
-            this.resultMap.setSuppressed(this.simpleSearchActive);
+            // A deep-linked simple-search query was classified before the board existed.
+            this.resultBoard.setSuppressed(this.simpleSearchActive);
         }
         // A seeded query is being searched: its results come next, not the resting state.
         if (this.lastQuery.trim()) this.renderSkeleton();
@@ -616,7 +601,7 @@ export class SeekerSearchModal extends Modal {
         this.warmIndex();
         // The early file-name matches judge `opened-after:` without waiting, and the recent
         // files were painted from what was in memory.
-        void this.orchestrator.refreshOpenHistory().then(() => this.repaintRecentFiles());
+        void this.orchestrator.refreshOpenHistory().then(() => this.onOpenTimesChanged());
 
         // Cold-start onboarding: probe the store off the critical path. If nothing is
         // indexed, swap the resting copy for "your vault isn't indexed yet" guidance.
@@ -697,8 +682,8 @@ export class SeekerSearchModal extends Modal {
         this.windowFrame?.destroy();
         this.windowFrame = null;
         this.footerEl = null;
-        this.resultMap?.destroy();
-        this.resultMap = null;
+        this.resultBoard?.destroy();
+        this.resultBoard = null;
         this.revealObserver?.disconnect();
         this.revealObserver = null;
         this.sentinelEl = null;
@@ -779,7 +764,7 @@ export class SeekerSearchModal extends Modal {
         this.visitHistoryHint = hint;
         this.updateVisitHistoryHint();
         this.stopVisitHistoryUpdates = status.onRefreshed(() => {
-            this.repaintRecentFiles();
+            this.onOpenTimesChanged();
             this.updateVisitHistoryHint();
         });
     }
@@ -813,8 +798,7 @@ export class SeekerSearchModal extends Modal {
             save: geometry => store.save(geometry),
             reset: () => store.reset(),
             firstRowHeight: () => this.rows[0]?.el.offsetHeight ?? 0,
-            onChosenWidth: width => this.resultMap?.setChosenModalWidth(width),
-            onSettled: () => this.resultMap?.relayout(),
+            onChosenWidth: width => this.resultBoard?.setChosenModalWidth(width),
         });
     }
 
@@ -897,7 +881,7 @@ export class SeekerSearchModal extends Modal {
             this.clearRecentSelection();
         }
         this.lastQuery = query;
-        // Indicator + map suppression follow the query as soon as it is typed, not
+        // Indicator + board suppression follow the query as soon as it is typed, not
         // only after the debounce; blank queries clear them.
         const wasSimpleSearch = this.simpleSearchActive;
         this.syncSimpleSearchView(query);
@@ -992,29 +976,28 @@ export class SeekerSearchModal extends Modal {
         if (!this.showInstantResults(query, status)) this.renderStatus(status);
     }
 
-    // Reflect the query kind in the view: the "Simple search" chip and the result
-    // map suppression. Called from scheduleSearch (immediate keystroke feedback)
+    // Reflect the query kind in the view: the "Simple search" chip and the results
+    // board suppression. Called from scheduleSearch (immediate keystroke feedback)
     // and runSearch (direct callers such as tests/deep links).
     private syncSimpleSearchView(query: string): void {
         this.setSimpleSearchActive(this.orchestrator.isSimpleSearchQuery(query));
     }
 
     // The simple-search view state machine. Turning ON shows the chip and
-    // suppresses the map (and its vector loading) so results take the full body
-    // width. Turning OFF restores the map placeholder (the panel drops its
-    // suppressed rows itself) and the chip disappears.
+    // suppresses the board so results take the full body width. Turning OFF
+    // restores the board's placeholder and the chip disappears.
     private setSimpleSearchActive(active: boolean): void {
         if (this.simpleSearchActive === active) return;
         this.simpleSearchActive = active;
         this.simpleSearchChip?.toggle(active);
-        this.resultMap?.setSuppressed(active);
+        this.resultBoard?.setSuppressed(active);
     }
 
     private async runSearch(query: string): Promise<void> {
         const id = ++this.currentSearch;
 
-        // Simple-search view: the indicator and map suppression do not wait for
-        // the search or the map; the results list paints on its own.
+        // Simple-search view: the indicator and board suppression do not wait for
+        // the search.
         this.syncSimpleSearchView(query);
 
         // Model-free queries (filter-only browse, or a simple search for a
@@ -1110,7 +1093,7 @@ export class SeekerSearchModal extends Modal {
     }
 
     // The files opened last, then those modified last, as ordinary result rows. Not a
-    // search: no log entry, no recent search, nothing on the map. The first file is
+    // search: no log entry, no recent search, nothing on the board. The first file is
     // selected, so Enter goes straight back to it.
     private listRecentFiles(files: ScoredChunk[]): void {
         if (files.length === 0) return;
@@ -1302,9 +1285,9 @@ export class SeekerSearchModal extends Modal {
     }
 
     // Every non-result state (resting, status, onboarding, skeleton, no matches)
-    // clears the rows through here, so this is also where the result map clears.
+    // clears the rows through here, so this is also where the results board clears.
     private clearRows(): void {
-        this.resultMap?.clear();
+        this.resultBoard?.clear();
         this.partialResultsQuery = null;
         this.completeResultsQuery = null;
         this.rows = [];
@@ -1346,7 +1329,7 @@ export class SeekerSearchModal extends Modal {
     // reused: only changed text repaints, and only changed snippet markdown
     // re-renders. The orchestrator already deduped to one-per-note upstream.
     // `pendingStatus` marks a partial set (file-name matches while the search runs):
-    // it shows below the rows, and the map waits for the full set.
+    // it shows below the rows.
     private renderResults(results: ScoredChunk[], pendingStatus?: string): void {
         const container = this.resultsEl;
         if (!container) return;
@@ -1389,9 +1372,10 @@ export class SeekerSearchModal extends Modal {
         this.listsRecentFiles = false;
 
         this.paintFirstRows(results);
+        // After the rows: they set the selection.
+        this.resultBoard?.show(this.boardTilesOf(results));
         if (pendingStatus !== undefined) {
             container.createDiv({ cls: 'seeker-empty', text: pendingStatus });
-            this.resultMap?.clear();
             return;
         }
         // Only file-name matches came back from an empty index: say why the rest of
@@ -1400,9 +1384,25 @@ export class SeekerSearchModal extends Modal {
             this.appendNoIndexNotice(container);
             void this.checkIndexState();
         }
-        // After the list: the map draws asynchronously, after this frame paints.
-        // It covers every fetched result, not just the revealed rows.
-        this.resultMap?.show(results, results.map(r => noteTitle(r.note_path)));
+    }
+
+    // One tile per fetched result, not just for the revealed rows.
+    private boardTilesOf(results: readonly ScoredChunk[]): BoardTile[] {
+        return boardTiles(results.map(r => r.note_path), {
+            tagsOf: path => {
+                const cache = this.app.metadataCache.getCache(path);
+                return cache ? getAllTags(cache) ?? [] : [];
+            },
+            lastTouchedMs: path => this.orchestrator.lastTouchedMs(path),
+            markers: this.settings.attentionMarkers,
+            nowMs: Date.now(),
+        });
+    }
+
+    private onOpenTimesChanged(): void {
+        this.repaintRecentFiles();
+        // The recent files are rows, but no search results: they are not on the board.
+        if (!this.listsRecentFiles) this.resultBoard?.repaint(this.boardTilesOf(this.currentResults));
     }
 
     // Only the first page is painted now; the rest reveal on scroll. Rows are
@@ -1738,7 +1738,7 @@ export class SeekerSearchModal extends Modal {
         return this.snippetMarkCache.re;
     }
 
-    // A pointer click on a result — its row or its result-map node. Shift+click
+    // A pointer click on a result — its row or its tile on the results board. Shift+click
     // inserts a wiki link to it (the pointer twin of Shift+Enter); ⌘/Ctrl+click
     // alt-opens. ⌘/Ctrl wins if both are held — fan-out is the more deliberate gesture.
     private activateResult(r: ScoredChunk, rank: number, e: MouseEvent): void {
@@ -1751,10 +1751,10 @@ export class SeekerSearchModal extends Modal {
 
     // ---- keyboard selection model ----
 
-    // Hovering a result-map node selects its row, revealing it first when it sits
-    // past the infinite-scroll window, and scrolls it into view. Scrolling is safe
-    // here (unlike row hover): the pointer is over the map, not the moving list.
-    private selectFromMap(index: number): void {
+    // Hovering a tile of the results board selects its row, revealing it first when
+    // it sits past the infinite-scroll window, and scrolls it into view. Scrolling is safe
+    // here (unlike row hover): the pointer is over the board, not the moving list.
+    private selectFromBoard(index: number): void {
         if (index === this.selectedIndex || index >= this.currentResults.length) return;
         if (index >= this.shownCount) this.revealMore(index + 1);
         this.selectedIndex = index;
@@ -1846,7 +1846,7 @@ export class SeekerSearchModal extends Modal {
             const sel = i === this.selectedIndex && this.selectedRecent === null;
             row.el.toggleClass('is-selected', sel);
         });
-        this.resultMap?.setSelected(this.selectedIndex);
+        this.resultBoard?.setSelected(this.selectedIndex);
         const row = this.rows[this.selectedIndex];
         if (scroll && row) this.scrollToRow(row.el);
     }

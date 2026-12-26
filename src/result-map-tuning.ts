@@ -77,19 +77,15 @@ export interface TuningPopoverExtension {
 }
 
 export interface TuningPopoverDeps {
-    // The host's live tuning (the modal's is SeekerSettings.resultMapTuning).
+    // The host's live tuning (e.g. SeekerSettings.similarNotesGraphTuning).
     current(): ClusterGraphOptions;
-    // Optional host controls that are not ClusterGraphOptions (the search modal
-    // adds none). Built before the graph knobs: WHAT counts as similar comes
-    // before HOW it is drawn.
+    // Optional host controls that are not ClusterGraphOptions. Built before the
+    // graph knobs: WHAT counts as similar comes before HOW it is drawn.
     buildExtension?(container: HTMLElement): TuningPopoverExtension;
     // A control moved: apply in memory + re-lay out. Fires per slider step while dragging.
     update(options: ClusterGraphOptions): void;
     // The user settled on a value (slider released, mode picked, reset): save it.
     persist(): void;
-    // Closing the popover while a control has focus hands focus back to the host
-    // (the modal: its query field).
-    restoreFocus(): void;
 }
 
 interface SliderRow {
@@ -132,16 +128,7 @@ export class ResultMapTuningPopover {
         this.setOpen(false);
     }
 
-    // Is `target` one of the popover's sliders/dropdown? Only those need a mousedown
-    // to focus them; the modal's map swallows every other mousedown. WHY-NOT the whole
-    // popover: a click on its text or Reset button would move focus off the query
-    // field (Reset then disables itself, dropping focus to the body).
-    takesPointerFocus(target: EventTarget | null): boolean {
-        return target instanceof Element && this.el.contains(target) && target.closest('input, select') !== null;
-    }
-
     private setOpen(open: boolean): void {
-        if (!open && this.el.contains(activeDocument.activeElement)) this.deps.restoreFocus();
         this.isOpen = open;
         this.el.toggle(open);
         this.buttonEl.setAttr('aria-expanded', String(open));

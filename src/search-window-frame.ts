@@ -50,8 +50,6 @@ export interface SearchWindowFrameDeps {
     firstRowHeight(): number;
     // The window's chosen width changed (null = default). Fires during a drag: keep it cheap.
     onChosenWidth(width: number | null): void;
-    // A drag or reset is over: do the expensive re-layout now.
-    onSettled(): void;
 }
 
 interface FrameDrag {
@@ -183,12 +181,11 @@ export class SearchWindowFrame {
         this.els.containerEl.removeClass('has-placed-window');
         this.els.modalEl.removeClasses(['is-placed', 'is-width-set', 'is-height-set']);
         this.deps.onChosenWidth(null);
-        this.deps.onSettled();
     }
 
     private start(e: PointerEvent, handleEl: HTMLElement, edges: ResizeEdges | null): void {
         if (e.button !== 0 || this.drag) return;
-        // Keeps focus in the query field, as on the map divider (result-map-divider.ts).
+        // Keeps focus in the query field, as on the board divider (list-board-divider.ts).
         e.preventDefault();
         handleEl.setPointerCapture(e.pointerId);
         handleEl.addClass(DRAGGING_CLASS);
@@ -234,6 +231,5 @@ export class SearchWindowFrame {
         const { left, top } = this.renderedRect();
         this.geometry = { ...this.geometry, position: { left, top } };
         this.deps.save(this.geometry);
-        this.deps.onSettled();
     }
 }
