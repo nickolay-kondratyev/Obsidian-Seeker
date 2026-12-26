@@ -10,6 +10,7 @@ import { migrateSettings, settingsFromPersisted, DEFAULT_SETTINGS, type SeekerSe
 import { DEFAULT_LIST_WIDTH_PX } from './result-map-divider';
 import { DEFAULT_CLUSTER_GRAPH_OPTIONS, type ClusterGraphOptions } from './result-cluster-model';
 import type { SimilarityMode } from './similar-notes';
+import { DEFAULT_ATTENTION_MARKERS } from './attention-markers/attention-marker';
 import { DEFAULT_LIST_SHARE } from './similar-notes-split';
 
 describe('migrateSettings — rev 5 defaults ratification', () => {
@@ -520,5 +521,15 @@ describe('settingsFromPersisted — folderAliases', () => {
     it('GIVEN a non-array value THEN falls back to an empty list', () => {
         const corrupt = { alias: 'cth/', folder: 'comm-to-human/' } as unknown as SeekerSettings['folderAliases'];
         expect(settingsFromPersisted({ folderAliases: corrupt }).folderAliases).toEqual([]);
+    });
+});
+
+describe('attentionMarkers — the shape rules (new key, no migration clause)', () => {
+    it('gives an install that never saved shapes the default rules', () => {
+        expect(settingsFromPersisted({ settingsRev: 12 }).attentionMarkers).toEqual(DEFAULT_ATTENTION_MARKERS);
+    });
+
+    it('keeps an emptied list empty', () => {
+        expect(settingsFromPersisted({ settingsRev: 12, attentionMarkers: [] }).attentionMarkers).toEqual([]);
     });
 });

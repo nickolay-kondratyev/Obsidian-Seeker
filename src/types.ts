@@ -5,6 +5,7 @@ import type { AdapterClass } from './gpu-adapter';
 import type { AdapterSummary } from './gpu-adapter';
 import { DEFAULT_CLUSTER_GRAPH_OPTIONS, completeClusterGraphOptions, type ClusterGraphOptions } from './result-cluster-model';
 import { DEFAULT_LIST_WIDTH_PX, listWidthFromPersisted } from './result-map-divider';
+import { DEFAULT_ATTENTION_MARKERS, attentionMarkersFromPersisted, type AttentionMarker } from './attention-markers/attention-marker';
 import { DEFAULT_SIMILARITY_MODE, isSimilarityMode, type SimilarityMode } from './similar-notes';
 import { DEFAULT_LIST_SHARE, listShareFromPersisted } from './similar-notes-split';
 import { DEFAULT_DIRECT_MATCH_RULES, directMatchRulesFromPersisted, type DirectMatchKey, type DirectMatchRule } from './direct-match';
@@ -667,6 +668,12 @@ export interface SeekerSettings {
     // CSS min-widths. Repaired by settingsFromPersisted (listWidthFromPersisted).
     resultMapListWidthPx: number;
 
+    // The shape rules: tag -> shape + color, outermost first (`src/attention-markers/`).
+    // Read and change them only through AttentionMarkerSettings, which tells its
+    // listeners (other plugins, seeker-api.ts). [] = the user removed all shapes.
+    // Repaired by settingsFromPersisted.
+    attentionMarkers: AttentionMarker[];
+
     // The similar-notes side panel (similar-notes-view.ts): how the active note
     // becomes the query — its best-matching section or its whole-note average
     // (similar-notes.ts SimilarityMode). Set from the panel's tuning popover.
@@ -844,6 +851,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     showResultMap: true,       // ON: desktop result-map graph beside the results (human-approved 2026-10-26). New key, no migration: settingsFromPersisted backfills
     resultMapTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the model's named defaults. New nested key, no migration: settingsFromPersisted completes it field by field
     resultMapListWidthPx: DEFAULT_LIST_WIDTH_PX, // today's 640px list; the map gets the extra width. New key, no migration: settingsFromPersisted backfills + repairs it
+    attentionMarkers: [...DEFAULT_ATTENTION_MARKERS], // the 7 shape rules. New key, no migration: settingsFromPersisted seeds it only when absent
     similarNotesMode: DEFAULT_SIMILARITY_MODE, // similar-notes panel: best-chunk match. New key, no migration: settingsFromPersisted repairs it
     similarNotesGraphTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the panel's own copy of the map knobs. New nested key, no migration: completed field by field
     similarNotesListCollapsed: false, // the panel's note list shows under the graph. New key, no migration: settingsFromPersisted repairs it
@@ -979,6 +987,7 @@ export function settingsFromPersisted(raw: Partial<SeekerSettings>): SeekerSetti
     // default one wholesale and leave fields undefined, so complete it per field.
     settings.resultMapTuning = completeClusterGraphOptions(raw.resultMapTuning);
     settings.resultMapListWidthPx = listWidthFromPersisted(raw.resultMapListWidthPx);
+    settings.attentionMarkers = attentionMarkersFromPersisted(raw.attentionMarkers);
     settings.similarNotesGraphTuning = completeClusterGraphOptions(raw.similarNotesGraphTuning);
     settings.similarNotesMode = isSimilarityMode(raw.similarNotesMode) ? raw.similarNotesMode : DEFAULT_SIMILARITY_MODE;
     settings.similarNotesListCollapsed = raw.similarNotesListCollapsed === true;

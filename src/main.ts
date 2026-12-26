@@ -37,6 +37,8 @@ import { DEFAULT_SETTINGS, settingsFromPersisted } from './types';
 import { cliSearchJson, cliSearchText } from './cli-search-output';
 import { IndexStore, indexDbPrefix } from './index-store';
 import { SeekerLogger } from './logger';
+import { AttentionMarkerSettings } from './attention-markers/attention-marker-settings';
+import { createSeekerApi, SEEKER_API_READY_EVENT, type SeekerApi } from './seeker-api';
 import { Forensics } from './forensics';
 import { RecentSearches } from './recents';
 import { SearchWindowStore } from './search-window-geometry';
@@ -190,6 +192,13 @@ export default class SeekerPlugin extends Plugin {
     // Mutated in place on settings change so the orchestrator (which holds the
     // same reference) always reads current values. See types.ts SeekerSettings.
     settings: SeekerSettings = { ...DEFAULT_SETTINGS };
+    readonly attentionMarkers = new AttentionMarkerSettings(
+        this.settings,
+        () => this.saveSettings(),
+        (error) => void this.logger.appendError('attention-marker-listener', error).catch(() => {}),
+    );
+    /** For other plugins (`API.md`). Undefined until the settings are loaded, and after unload. */
+    api: SeekerApi | undefined;
 
     // Promise that resolves once the model is loaded. Lazy-init: we don't
     // want to spend 250 MB of RAM on plugin startup if the user never opens
@@ -404,6 +413,7 @@ export default class SeekerPlugin extends Plugin {
         // migrated values win over the persisted ones rather than being overridden.
         Object.assign(this.settings, settingsFromPersisted(raw));
         await this.saveData(this.settings);
+        this.publishApi();
         // Scope the index DB per vault. IndexedDB is shared across every vault
         // window (one Electron origin), so an unscoped name means vault A's
         // reindex destroys vault B's index (see index-store.ts LEGACY_DB_NAME).
@@ -846,11 +856,25 @@ export default class SeekerPlugin extends Plugin {
     // device-lost handler) can't resurrect a teardown-in-progress iframe.
     private unloading = false;
 
+    // As early as possible: the shape rules need no index, model or layout.
+    private publishApi(): void {
+        if (this.unloading) return;
+        this.api = createSeekerApi(this.attentionMarkers);
+        this.app.workspace.trigger(SEEKER_API_READY_EVENT, this.api);
+    }
+
+    // The api goes before its listeners hear of it, so that a listener that looks it up finds none.
+    private withdrawApi(): void {
+        this.api = undefined;
+        this.attentionMarkers.dispose();
+    }
+
     onunload() {
         this.unloading = true;
         // First thing, synchronously: a session whose record isn't closed at
         // next boot reads as a crash. Reload/disable/quit all pass through here.
         this.forensics?.markCleanEnd();
+        this.withdrawApi();
         this.embedder.teardown();
         void this.ocrEngine?.teardown?.();
         void this.openHistory?.dispose();

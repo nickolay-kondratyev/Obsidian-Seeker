@@ -2259,6 +2259,27 @@
     display: none;
 }
 
+/* Settings → Shapes: a rule row has no name, its inputs say it all, so they get
+   the whole width. */
+.seeker-settings .seeker-shapes-intro {
+    margin-bottom: var(--size-4-2);
+}
+.seeker-settings .seeker-shape-rule .setting-item-info {
+    display: none;
+}
+.seeker-settings .seeker-shape-rule .setting-item-control {
+    flex: 1;
+}
+.seeker-settings .seeker-shape-rule input.seeker-shape-rule-tags {
+    flex: 1;
+    min-width: 0;
+}
+/* "Move out" on the first rule, "Move in" on the last one. */
+.seeker-settings .seeker-shape-rule .extra-setting-button.is-disabled {
+    opacity: 0.3;
+    pointer-events: none;
+}
+
 /* Custom search commands manager modal (custom-search-commands-modal.ts):
    name + query inputs on one flex row, delete icon at the end, the plain-language
    error under the row, and Add / Save / Cancel controls. */
