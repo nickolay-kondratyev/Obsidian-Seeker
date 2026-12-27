@@ -14,6 +14,8 @@ describe('GIVEN a query that ends like a filter', () => {
         ['is:', 'other'],
         ['#', 'other'],
         ['[status:dr', 'other'],
+        ['5" pipe filter:"two wo', 'other'],
+        ['see [Figure 2: the pipeline', null],
         ['created-after:2026-11-26', null],
         ['after:yesterday', null],
         ['is:banana', null],

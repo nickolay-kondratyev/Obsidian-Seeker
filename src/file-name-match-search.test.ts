@@ -474,7 +474,7 @@ describe('GIVEN the modal and a query with a filter', () => {
         h.type('tmp -draft');
         void h.modal.runSearch('tmp -draft');
         h.type('tmp -draft plan');
-        await landed.mock.results[0].value;
+        await landed.mock.results[0].value.catch(() => {}); // typing on aborts it
         await Promise.resolve();
         expect(h.paints).toEqual([]);
     });

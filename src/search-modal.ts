@@ -309,6 +309,8 @@ export class SeekerSearchModal extends Modal {
     private vaultTagSet: Set<string> = new Set();
     private timer: number | null = null;
     private currentSearch = 0;
+    // Stops the scans of the search that runs now, once its query is superseded.
+    private searchAbort = new AbortController();
     // The currently displayed, ordered results — the array the keyboard model
     // indexes into via `selectedIndex`.
     private currentResults: ScoredChunk[] = [];
@@ -662,6 +664,7 @@ export class SeekerSearchModal extends Modal {
         // guard this flag feeds) assumes "closed" is already visible to any
         // async completion that races this call.
         this.closed = true;
+        this.searchAbort.abort();
         this.queryTimer.abandon();
         // Closing while results are showing is the second commitment signal
         // (the search was answered by a snippet alone — no result opened).
@@ -891,6 +894,8 @@ export class SeekerSearchModal extends Modal {
             this.selectedIndex = 0;
             this.clearRecentSelection();
         }
+        // Now, not after the debounce: the old scan would slow down the typing.
+        if (query.trim() !== this.lastQuery.trim()) this.searchAbort.abort();
         this.lastQuery = query;
         this.queryTimer.start(query);
         // Indicator + board suppression follow the query as soon as it is typed, not
@@ -963,12 +968,13 @@ export class SeekerSearchModal extends Modal {
 
     // Instant results that could not be judged on the keystroke: list them as
     // soon as they are, ahead of the model load and the search, which take longer.
-    private async showLateInstantResults(query: string): Promise<void> {
+    private async showLateInstantResults(query: string, signal: AbortSignal): Promise<void> {
         if (this.orchestrator.instantResults(query, MAX_RESULTS) !== null) return;
         let matches: ScoredChunk[];
         try {
-            matches = await this.orchestrator.lateInstantResults(query, MAX_RESULTS);
+            matches = await this.orchestrator.lateInstantResults(query, MAX_RESULTS, signal);
         } catch (e) {
+            if (signal.aborted) return;
             // Logged here: no search follows when the model fails to load.
             void this.logger.appendError('instant-results:late', e).catch(() => {});
             return;
@@ -1008,6 +1014,9 @@ export class SeekerSearchModal extends Modal {
 
     private async runSearch(query: string): Promise<void> {
         const id = ++this.currentSearch;
+        this.searchAbort.abort();
+        this.searchAbort = new AbortController();
+        const { signal } = this.searchAbort;
 
         // Simple-search view: the indicator and board suppression do not wait for
         // the search.
@@ -1025,7 +1034,7 @@ export class SeekerSearchModal extends Modal {
         const modelFree = this.orchestrator.isModelFreeQuery(query);
 
         this.searchStatus = SEARCHING_REST_STATUS;
-        void this.showLateInstantResults(query);
+        void this.showLateInstantResults(query, signal);
 
         // Cold-start gate. On the warm path `modelReady` is true and we skip
         // straight to "Searching…". On the cold path we show a distinct status
@@ -1058,7 +1067,7 @@ export class SeekerSearchModal extends Modal {
             const listed = modelFree ? this.partialResultsQuery === query : this.showEarlyResults(query, 'late');
             if (!listed) this.setSearching();
             const searchAnswered = this.queryTimer.timeSearch(query);
-            const { results, entry, visitsPending } = await this.orchestrator.search(query, MAX_RESULTS);
+            const { results, entry, visitsPending } = await this.orchestrator.search(query, MAX_RESULTS, undefined, signal);
             // Stale (a newer query landed) or the modal closed mid-search — in
             // the closed case `renderResults` would otherwise paint into
             // detached DOM and (via updateSentinel) spin up a fresh
@@ -1074,6 +1083,8 @@ export class SeekerSearchModal extends Modal {
             this.completeResultsQuery = query.trim();
             this.queryTimer.completed(query, results.length);
         } catch (e) {
+            // During the debounce of the next query `id` is still the current one.
+            if (signal.aborted) return;
             if (id !== this.currentSearch || this.closed) return;
             this.showSearchStatus(query, `Error: ${e instanceof Error ? e.message : String(e)}`);
         } finally {

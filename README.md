@@ -136,7 +136,7 @@ These filter searches appear as you type, even while Seeker is indexing; notes s
 
 ## Filters
 
-Type these in the search box alongside your words. Autosuggestions help you complete them. A search made only of filters and tags lists the matching notes [without the embedding model](#fast-searches-no-model).
+Type these in the search box alongside your words. Autosuggestions help you complete them. While the last filter is not finished (`filter:`, `path:"My Fo`), the search window asks you to finish it and does not search. A search made only of filters and tags lists the matching notes [without the embedding model](#fast-searches-no-model).
 
 Or click (tap on mobile) the search icon at the left of the search box: it opens a menu of these filters. Pick one, then pick a value (a tag, a folder, a date…) and the filter is added next to what you already typed. Each row also shows the syntax, so you can type it directly next time.
 

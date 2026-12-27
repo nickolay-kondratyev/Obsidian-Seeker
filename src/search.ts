@@ -137,6 +137,9 @@ const RESULT_SNIPPET_MAX_CHARS = 200;
 // Chunk bodies simple search reads from IDB per batch: keeps the working set
 // bounded on large vaults / mobile instead of holding every body in memory.
 const SIMPLE_SEARCH_BODY_BATCH = 256;
+// Chunk bodies the note-text filters read and judge per batch. Between batches the UI
+// gets its turn and a superseded scan stops.
+const TEXT_SCAN_BODY_BATCH = 256;
 
 // Search-log correlation id: timestamp + the query's first characters.
 // #tech-debt:tid_2466_e redacted reports do not hide the query text in this id.
@@ -4124,8 +4127,9 @@ export class SearchOrchestrator {
 
     // The ONE eligibility mask for a query (hybridSearch, directMatchResults and
     // judgedFileNameMatches share it, so a pinned note obeys exactly the filters a
-    // ranked one does). Row i of the mask = row i of `frame`.
-    private async querySelectionMask(frame: SelectionRows, filters: QueryFilters | null, filterCtx: FilterContext): Promise<boolean[] | undefined> {
+    // ranked one does). Row i of the mask = row i of `frame`. Rejects with the signal's
+    // reason when `signal` aborts during the note-text scan.
+    private async querySelectionMask(frame: SelectionRows, filters: QueryFilters | null, filterCtx: FilterContext, signal?: AbortSignal): Promise<boolean[] | undefined> {
         const matcher = filters ? compileMatcher(filters, filterCtx) : null;
         // buildSelectionMask folds frame liveness (validRows) AND the inline
         // filter into one mask, so a single downstream `mask` carries BOTH to
@@ -4139,26 +4143,42 @@ export class SearchOrchestrator {
 
         // Note-level text filters (`-term`, `filter:word`). compileMatcher is
         // metadata-only and a per-chunk predicate, so it can't express "judge the
-        // whole note by the text of all its chunks" — we resolve that here over the
-        // full corpus and AND it into the same selection mask, for every chunk of a
+        // whole note by the text of all its chunks" — we resolve that here and
+        // AND it into the same selection mask, for every chunk of a
         // note. Folded into `mask`, it costs nothing downstream and covers every
         // consumer (ranked path, filter-only browse, direct-match pins).
         if (filters && filtersNeedNoteText(filters)) {
-            // The frame is metadata-only, so fetch the corpus bodies on demand.
-            // Paid ONLY on a query with such a filter.
-            const bodyMap = await this.store.getBodiesMap(frame.orderedIds);
-            const getBody = (id: string): string | undefined => bodyMap.get(id);
-            // Live rows only: a tombstoned row still carries its old title and headings.
-            const liveChunks = frame.orderedChunks.filter((_, i) => frame.validRows[i]);
-            const excluded = excludedNotePaths(liveChunks, filters.exclude ?? [], getBody);
-            const required = filters.requiredPhrases
-                ? notePathsWithAllPhrases(liveChunks, filters.requiredPhrases, getBody) : null;
-            mask = frame.orderedChunks.map((c, i) => {
-                const path = c.note_path ?? '';
-                return (!mask || mask[i]) && !excluded.has(path) && (!required || required.has(path));
-            });
+            // A delta can patch the frame during the scan: rows it appends were not
+            // judged, and rows it tombstones are gone.
+            const rowCount = frame.orderedChunks.length;
+            const passing = await this.notePathsPassingTextFilters(candidateNotes(frame, mask), filters, signal);
+            mask = frame.orderedChunks.map((c, i) => i < rowCount && frame.validRows[i]
+                && (!mask || mask[i]) && passing.has(c.note_path ?? ''));
         }
         return mask;
+    }
+
+    // Judges whole notes by their text. The frame is metadata-only, so the bodies are read
+    // on demand, in batches that never split a note.
+    private async notePathsPassingTextFilters(notes: ReadonlyMap<string, ChunkMeta[]>, filters: QueryFilters, signal?: AbortSignal): Promise<Set<string>> {
+        const passing = new Set<string>();
+        for (const chunks of wholeNoteBatches(notes, TEXT_SCAN_BODY_BATCH)) {
+            signal?.throwIfAborted();
+            const bodyMap = await this.store.getBodiesMap(chunks.map(c => c.chunk_id));
+            signal?.throwIfAborted();
+            const getBody = (id: string): string | undefined => bodyMap.get(id);
+            const excluded = excludedNotePaths(chunks, filters.exclude ?? [], getBody);
+            const required = filters.requiredPhrases
+                ? notePathsWithAllPhrases(chunks, filters.requiredPhrases, getBody) : null;
+            // A body deleted during the scan (note re-indexed) leaves its note unjudged:
+            // it must not pass `-term` on its title alone.
+            const unread = new Set(chunks.filter(c => !bodyMap.has(c.chunk_id)).map(c => c.note_path ?? ''));
+            for (const { note_path } of chunks) {
+                const path = note_path ?? '';
+                if (!unread.has(path) && !excluded.has(path) && (!required || required.has(path))) passing.add(path);
+            }
+        }
+        return passing;
     }
 
     // The one public query entry (search modal, seeker:search CLI, open-top-result).
@@ -4169,7 +4189,9 @@ export class SearchOrchestrator {
     // hybridSearch's result. The log entry describes the search that ran.
     // `visitsPending`: the query uses the last-opened times and Visit History did not
     // answer (late or failed), so visits can be missing. The caller MUST show that.
-    async search(query: string, topK = 10, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry; visitsPending: boolean }> {
+    // `signal`: aborting it stops a running scan of note text, and the call rejects with
+    // the signal's reason. Without such a scan the search completes as usual.
+    async search(query: string, topK = 10, recencyOverride?: RecencyOverride, signal?: AbortSignal): Promise<{ results: ScoredChunk[]; entry: SearchEntry; visitsPending: boolean }> {
         const startedAt = performance.now();
         // The first search after startup must not read a not-yet-loaded (empty) view.
         // Only the queries that read the times pay the await.
@@ -4178,14 +4200,14 @@ export class SearchOrchestrator {
         const visitsPending = readsLastOpened && (this.openHistory?.isBehind?.() ?? false);
 
         const simple = this.simpleSearchPlan(query);
-        if (simple) return { ...await this.simpleSearch(query, simple, topK, startedAt), visitsPending };
-        const hybrid = await this.hybridSearch(query, topK, startedAt, recencyOverride);
-        const pinned = await this.directMatchResults(query, hybrid.results);
+        if (simple) return { ...await this.simpleSearch(query, simple, topK, startedAt, signal), visitsPending };
+        const hybrid = await this.hybridSearch(query, topK, startedAt, recencyOverride, signal);
+        const pinned = await this.directMatchResults(query, hybrid.results, signal);
         const ranked = mergePinnedResults(pinned, hybrid.results, topK);
         // File-name matches lead: the modal already painted them first, and a row
         // that moves under the user's Enter opens the wrong note.
         const rankedByPath = new Map(ranked.map(r => [r.note_path, r]));
-        const named = (await this.judgedFileNameMatches(query))
+        const named = (await this.judgedFileNameMatches(query, signal))
             .map((r): ScoredChunk => ({ ...(rankedByPath.get(r.note_path) ?? r), fileNameMatch: true }));
         return { results: mergePinnedResults(named, ranked, topK), entry: hybrid.entry, visitsPending };
     }
@@ -4203,14 +4225,14 @@ export class SearchOrchestrator {
     }
 
     // The instant results that needed a wait (cold frame, note text, last-opened times),
-    // judged by every filter. search() lists the same rows first.
-    async lateInstantResults(query: string, topK = 10): Promise<ScoredChunk[]> {
+    // judged by every filter. search() lists the same rows first. `signal` as in search().
+    async lateInstantResults(query: string, topK = 10, signal?: AbortSignal): Promise<ScoredChunk[]> {
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
-        if (cleanedQuery === '' && filters) return this.lateBrowseResults(filters, filterCtx, topK);
-        if (this.directMatchKeysOf(cleanedQuery).length === 0) return this.judgedFileNameMatches(query);
+        if (cleanedQuery === '' && filters) return this.lateBrowseResults(filters, filterCtx, topK, signal);
+        if (this.directMatchKeysOf(cleanedQuery).length === 0) return this.judgedFileNameMatches(query, signal);
         if (filters?.openedAfter) await this.refreshOpenHistory();
-        return (await this.directMatchResults(query, [])).slice(0, topK);
+        return (await this.directMatchResults(query, [], signal)).slice(0, topK);
     }
 
     private directMatchKeysOf(cleanedQuery: string): DirectMatchKey[] {
@@ -4245,14 +4267,14 @@ export class SearchOrchestrator {
 
     // The same rows when they need I/O (no frame in memory, note text, unread opens). A
     // running delta is not waited for here either: with no frame, the stored chunks are read.
-    private async lateBrowseResults(filters: QueryFilters, filterCtx: FilterContext, topK: number): Promise<ScoredChunk[]> {
+    private async lateBrowseResults(filters: QueryFilters, filterCtx: FilterContext, topK: number, signal?: AbortSignal): Promise<ScoredChunk[]> {
         if (filters.openedAfter) await this.refreshOpenHistory();
         const rows = this.frameCache ?? (this.coord.currentDelta ? await this.storedRows() : await this.ensureFrame());
         if (!rows) return [];
         // A delta can patch the frame while the note text is read: judge and list one snapshot.
         const { orderedChunks, orderedIds, validRows, tombstoneCount } = rows;
         const snapshot: SelectionRows = { orderedChunks: [...orderedChunks], orderedIds: [...orderedIds], validRows: [...validRows], tombstoneCount };
-        const mask = await this.querySelectionMask(snapshot, filters, filterCtx);
+        const mask = await this.querySelectionMask(snapshot, filters, filterCtx, signal);
         return this.liveBrowseRows(snapshot.orderedChunks, mask, filters, filterCtx, topK);
     }
 
@@ -4292,7 +4314,7 @@ export class SearchOrchestrator {
     // The same rows, judged by EVERY filter of the query: waits for the frame and the
     // open history, and reads the bodies `-term` / `filter:word` needs (of the same-named files only).
     // search() pins these, so whatever fileNameMatches listed early keeps its place.
-    async judgedFileNameMatches(query: string): Promise<ScoredChunk[]> {
+    async judgedFileNameMatches(query: string, signal?: AbortSignal): Promise<ScoredChunk[]> {
         const { files, filters, filterCtx } = this.fileNameCandidates(query);
         if (files.length === 0 || !filters) return fileNameResults(files);
         if (filters.openedAfter) await this.refreshOpenHistory();
@@ -4300,7 +4322,7 @@ export class SearchOrchestrator {
         const frame = await this.ensureFrame();
         if (!frame) return [];
         const rows = selectionRowsOf(frame, new Set(files.map(f => f.path)));
-        return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx)));
+        return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx, signal)));
     }
 
     // What a blank search box lists: the files last opened, then the files last modified,
@@ -4370,6 +4392,7 @@ export class SearchOrchestrator {
         plan: NonNullable<ReturnType<SearchOrchestrator['simpleSearchPlan']>>,
         topK: number,
         t0: number,
+        signal?: AbortSignal,
     ): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const searchId = makeSearchId(query);
         const { filterCtx, parsed, mentionKeys, pinKeys } = plan;
@@ -4384,7 +4407,7 @@ export class SearchOrchestrator {
         }
 
         const { orderedChunks, orderedIds } = frame;
-        const mask = await this.querySelectionMask(frame, parsed.filters, filterCtx);
+        const mask = await this.querySelectionMask(frame, parsed.filters, filterCtx, signal);
         const pinned = selectDirectMatchRows(orderedChunks, pinKeys, row => !mask || mask[row]);
         const pinnedPaths = new Set(pinned.map(p => orderedChunks[p.row].note_path ?? ''));
 
@@ -4401,6 +4424,7 @@ export class SearchOrchestrator {
         const mayMention = this.bodyMentionFilter(orderedChunks, mentionKeys);
         const mentionByPath = new Map<string, { value: string; chunk: ChunkMeta; keyIndex: number }>();
         for (let start = 0; start < eligibleRows.length; start += SIMPLE_SEARCH_BODY_BATCH) {
+            signal?.throwIfAborted();
             const batchRows = eligibleRows.slice(start, start + SIMPLE_SEARCH_BODY_BATCH);
             const bodyMap = await this.store.getBodiesMap(batchRows
                 .filter(i => !pinnedPaths.has(orderedChunks[i].note_path ?? ''))
@@ -4485,7 +4509,7 @@ export class SearchOrchestrator {
     // Respects the query's filters (querySelectionMask, incl. `-term`). A note the
     // hybrid search also returned reuses that row (its best chunk + snippet);
     // otherwise its first chunk is hydrated with honest zero scores.
-    private async directMatchResults(query: string, hybridResults: readonly ScoredChunk[]): Promise<ScoredChunk[]> {
+    private async directMatchResults(query: string, hybridResults: readonly ScoredChunk[], signal?: AbortSignal): Promise<ScoredChunk[]> {
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
         const keys = this.directMatchKeysOf(cleanedQuery);
@@ -4497,7 +4521,7 @@ export class SearchOrchestrator {
         if (rows.length > 0 && filters && filtersNeedNoteText(filters)) {
             // Text filters judge whole notes: read the text of the pinned notes only.
             const noteRows = selectionRowsOf(frame, new Set(rows.map(r => frame.orderedChunks[r.row].note_path)));
-            const passing = pathsWithSelectedRow(noteRows, await this.querySelectionMask(noteRows, filters, filterCtx));
+            const passing = pathsWithSelectedRow(noteRows, await this.querySelectionMask(noteRows, filters, filterCtx, signal));
             rows = rows.filter(r => passing.has(frame.orderedChunks[r.row].note_path));
         }
         const hybridByPath = new Map(hybridResults.map(r => [r.note_path, r]));
@@ -4547,7 +4571,7 @@ export class SearchOrchestrator {
     // (2026-07-02 review). Passing the override as a call-local argument
     // instead makes overlapping searches independent by construction — no
     // shared mutable state, so nothing to race or leak.
-    private async hybridSearch(query: string, topK: number, t0: number, recencyOverride?: RecencyOverride): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
+    private async hybridSearch(query: string, topK: number, t0: number, recencyOverride?: RecencyOverride, signal?: AbortSignal): Promise<{ results: ScoredChunk[]; entry: SearchEntry }> {
         const searchId = makeSearchId(query);
 
         // Parse inline filter syntax (#tag / tag: / path: / [k:v] / numeric /
@@ -4590,6 +4614,7 @@ export class SearchOrchestrator {
 
         const orderedChunks = frame.orderedChunks;
         const orderedIds = frame.orderedIds;
+        // #tech-debt:tid_2483_e: can fall behind orderedChunks when a delta runs during the awaits below.
         const activePacked = frame.activePacked;
         const bytesPerVec = frame.bytesPerVec;
         const frameGen = frame.generation;
@@ -4608,7 +4633,7 @@ export class SearchOrchestrator {
         // shrinking orderedChunks — that keeps the BM25 + binary indexes
         // (built over the full corpus) cache-valid across filtered queries.
         // null filters → undefined mask → byte-identical to a no-filter build.
-        const mask = await this.querySelectionMask(frame, filters, filterCtx);
+        const mask = await this.querySelectionMask(frame, filters, filterCtx, signal);
 
         // ---- Filter-only fast path ------------------------------------
         // The query was nothing but operators (e.g. "#meetings", "path:X/*").
@@ -6014,6 +6039,29 @@ function filesPassingWithoutIndex(files: readonly TFile[], filters: QueryFilters
 function filesWithSelectedRow(files: readonly TFile[], rows: SelectionRows, mask: boolean[] | undefined): TFile[] {
     const passing = pathsWithSelectedRow(rows, mask);
     return files.filter(f => passing.has(f.path));
+}
+
+// The live chunks of every note with a selected row, by note path. All live chunks, not
+// only the selected ones: text filters judge the whole note. Live only: a tombstoned row
+// still carries its old title.
+function candidateNotes(rows: SelectionRows, mask: boolean[] | undefined): Map<string, ChunkMeta[]> {
+    const notes = new Map<string, ChunkMeta[]>();
+    rows.orderedChunks.forEach((c, i) => { if (!mask || mask[i]) notes.set(c.note_path ?? '', []); });
+    rows.orderedChunks.forEach((c, i) => { if (rows.validRows[i]) notes.get(c.note_path ?? '')?.push(c); });
+    return notes;
+}
+
+// The notes' chunks in groups of at least `minChunks` (the last can be smaller), each note
+// whole in one group.
+function* wholeNoteBatches(notes: ReadonlyMap<string, ChunkMeta[]>, minChunks: number): Generator<ChunkMeta[]> {
+    let batch: ChunkMeta[] = [];
+    for (const chunks of notes.values()) {
+        batch.push(...chunks);
+        if (batch.length < minChunks) continue;
+        yield batch;
+        batch = [];
+    }
+    if (batch.length > 0) yield batch;
 }
 
 function pathsWithSelectedRow(rows: SelectionRows, mask: boolean[] | undefined): Set<string> {

@@ -646,7 +646,9 @@ const TRAILING_DATE_START_RE = /(?:^|\s)(?:opened-|created-)?(?:after|before):"?
 const TRAILING_EMPTY_FILTER_RE = /(?:^|\s)(?:(?:tag|path|is|[Ff]ilter|[Ff]):"?|#)$/;
 // A quoted value or a property filter at the end of the query that is not closed yet.
 const TRAILING_OPEN_QUOTE_RE = /(?:^|\s)(?:path|[Ff]ilter|[Ff]):"[^"]*$/;
-const TRAILING_OPEN_PROPERTY_RE = /(?:^|\s)\[[^[\]:<>=]+[:<>=][^\]]*$/;
+const TRAILING_OPEN_PROPERTY_RE = new RegExp(`(?:^|\\s)\\[${TAG_CH}+\\s*[:<>=][^\\]]*$`, 'u');
+// A quoted value that is closed: its quotes cannot open another one.
+const CLOSED_QUOTED_VALUE_RE = /(?:^|\s)(?:path|[Ff]ilter|[Ff]):"[^"]*"/g;
 
 export type UnfinishedFilter = 'date' | 'other';
 
@@ -658,8 +660,8 @@ export type UnfinishedFilter = 'date' | 'other';
  */
 export function unfinishedFilterAtEnd(query: string, ctx: FilterContext): UnfinishedFilter | null {
     const typed = query.trimEnd();
-    const hasOpenQuote = (typed.match(/"/g)?.length ?? 0) % 2 === 1;
-    if (hasOpenQuote && TRAILING_OPEN_QUOTE_RE.test(typed)) return 'other';
+    // Not a count of all quotes: a stray one (`5" pipe`) must not hide the open one.
+    if (TRAILING_OPEN_QUOTE_RE.test(typed.replace(CLOSED_QUOTED_VALUE_RE, ' '))) return 'other';
     // The parsed text: in `f:"the day before:"` the ending is part of a complete filter.
     const text = parseQuery(typed, ctx).cleanedQuery;
     if (TRAILING_DATE_START_RE.test(typed) && TRAILING_DATE_START_RE.test(text)) return 'date';

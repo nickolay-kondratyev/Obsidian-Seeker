@@ -1084,7 +1084,7 @@ export class IndexStore {
     // and `-term` negation, which key bodies by chunk_id rather than position.
     // The bodies are transient at the call site (folded into the inverted index
     // / a token scan, not retained), so a full-corpus fetch here is acceptable on
-    // the rare refit / negation path; warm search never calls it.
+    // the rare refit path; query-time text scans read in batches.
     async getBodiesMap(ids: string[]): Promise<Map<string, string>> {
         if (ids.length === 0) return new Map();
         const db = this.requireDb();
