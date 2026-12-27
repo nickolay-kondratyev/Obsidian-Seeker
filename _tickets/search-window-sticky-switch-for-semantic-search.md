@@ -1,11 +1,12 @@
 ---
+closed_iso: 2026-12-27T13:21:45Z
 id: tid_2573_e
 title: "Search window: sticky switch for semantic search"
-status: open
+status: closed
 deps: [tid_2572_e]
 links: []
 created_iso: 2026-12-27T13:00:02Z
-status_updated_iso: 2026-12-27T13:00:02Z
+status_updated_iso: 2026-12-27T13:21:45Z
 type: task
 priority: 1
 assignee: CC_WITH-nickolaykondratyev
