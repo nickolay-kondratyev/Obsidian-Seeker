@@ -129,7 +129,7 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 Vault-event tests (drive Seeker's REAL incremental path — a vault
 create/delete fires the plugin's own vault-event handlers, which enqueue
 the change; the test then drains via the production `flushDirty()`, bypassing
-only its debounce timers; search runs headless through `orchestrator.search`, and
+only its 5-min debounce; search runs headless through `orchestrator.search`, and
 `ranking_signals.bm25 > 0` is the deterministic "the token is indexed for this
 note" signal):
 

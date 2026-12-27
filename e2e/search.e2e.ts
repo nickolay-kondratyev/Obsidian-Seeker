@@ -107,8 +107,9 @@ const MODAL_MAX_RESULTS = 50;
 // These run AFTER the corpus is indexed (test c) and the model is loaded, and
 // drive Seeker's REAL incremental path: a vault create/delete fires the
 // plugin's own vault-event handlers (which enqueue the change), then we drain
-// the queue via the production flushDirty() — bypassing only its debounce timers.
-// Unique nonsense tokens keep every assertion deterministic: a token present in exactly one (new) note is a guaranteed BM25 hit.
+// the queue via the production flushDirty() — bypassing only its 5-min debounce,
+// which is far too slow for a test. Unique nonsense tokens keep every assertion
+// deterministic: a token present in exactly one (new) note is a guaranteed BM25 hit.
 const REMOVAL_NOTE_PATH = "e2e-removal-note.md";
 const REMOVAL_TOKEN = "Zqxjvblorptunium";
 const OCR_IMAGE_PATH = "e2e-ocr-image.png";
@@ -951,9 +952,8 @@ async function createBoardNotes(): Promise<void> {
 				await app.vault.create(`${folder}/${name}.md`, `${name}: what we know so far and what comes next at the harbour.\n\n${tags}\n`, { mtime, ctime: mtime });
 			}
 			const plugin = app.plugins.plugins[pluginId];
-			const isQueued = (): boolean => notes.every(({ name }) => plugin.quietNotes.has(`${folder}/${name}.md`));
+			const isQueued = (): boolean => notes.every(({ name }) => plugin.dirtyQueue.has(`${folder}/${name}.md`));
 			while (!isQueued()) await new Promise((r) => setTimeout(r, 50));
-			await plugin.queueWaitingNotes();
 			await plugin.flushDirty();
 		},
 		{ pluginId: PLUGIN_ID, folder: BOARD_FOLDER, notes: BOARD_NOTES, minuteMs: MINUTE_MS },
@@ -1533,11 +1533,10 @@ async function createAndIndexNote(notePath: string, content: string): Promise<bo
 			const plugin = app.plugins.plugins[pluginId];
 			await app.vault.create(notePath, content);
 			const deadline = Date.now() + timeoutMs;
-			while (!plugin.quietNotes.has(notePath) && Date.now() < deadline) {
+			while (!plugin.dirtyQueue.has(notePath) && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 50));
 			}
-			const queuedByCreateEvent = plugin.quietNotes.has(notePath);
-			await plugin.queueWaitingNotes();
+			const queuedByCreateEvent = plugin.dirtyQueue.has(notePath);
 			await plugin.flushDirty();
 			return queuedByCreateEvent;
 		},
@@ -1971,11 +1970,10 @@ test("h. text in a new image is searchable (real OCR)", async () => {
 			const bytes = await blob.arrayBuffer();
 			await app.vault.createBinary(imagePath, bytes);
 			const deadline = Date.now() + timeoutMs;
-			while (!plugin.quietNotes.has(imagePath) && Date.now() < deadline) {
+			while (!plugin.dirtyQueue.has(imagePath) && Date.now() < deadline) {
 				await new Promise((r) => setTimeout(r, 50));
 			}
-			const queued = plugin.quietNotes.has(imagePath);
-			await plugin.queueWaitingNotes();
+			const queued = plugin.dirtyQueue.has(imagePath);
 			// Drains through reindexDelta → ocrPrepass (streams tesseract on first
 			// use) → embed; awaited, so OCR + indexing are complete on return.
 			await plugin.flushDirty();
