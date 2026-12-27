@@ -274,7 +274,7 @@ type FileContent =
 function hasScopingFilters(f: QueryFilters): boolean {
     return !!(f.tags?.length || f.frontmatter || f.includePaths?.length ||
         f.includeFolders?.length || f.numeric?.length || f.dateAfter || f.dateBefore ||
-        f.openedAfter || f.folderNote || f.fileTypes?.length || f.numericTypeMismatch?.length);
+        f.openedAfter || f.createdAfter || f.folderNote || f.fileTypes?.length || f.numericTypeMismatch?.length);
 }
 
 export class SearchOrchestrator {
@@ -3963,6 +3963,7 @@ export class SearchOrchestrator {
             // search() awaits refresh()). No store ⇒ never opened ⇒ no match.
             lastOpenedMs: path => this.openHistory?.lastOpenedMs(path),
             modifiedMs: this.settings.openedAfterIncludesModified ? path => this.liveModifiedMs(path) : undefined,
+            createdMs: path => this.liveCreatedMs(path),
             folderAliases: this.settings.folderAliases,
         };
     }
@@ -4029,6 +4030,12 @@ export class SearchOrchestrator {
     private liveModifiedMs(path: string): number | undefined {
         const file = this.app.vault.getAbstractFileByPath(path);
         return file instanceof TFile ? file.stat.mtime : undefined;
+    }
+
+    // The file's creation time on this device; undefined when the platform reports none (0).
+    private liveCreatedMs(path: string): number | undefined {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return file instanceof TFile && file.stat.ctime > 0 ? file.stat.ctime : undefined;
     }
 
     // The stored (dequantized) vector of each result's chunk, aligned to `results`

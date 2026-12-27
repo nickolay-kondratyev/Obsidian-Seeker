@@ -33,6 +33,9 @@
 //                                     modified time (ctx.modifiedMs, when supplied)
 //                                     is at/after the bound passes too; otherwise
 //                                     never-opened notes never pass.
+//   created-after:DATE | :7d       -> createdAfter: the note's CREATION date (see
+//                                     createdDateMs) is at/after the bound, whatever
+//                                     the Recency date field is. Value grammar as after:.
 //   is:folder-note                 -> folderNote: only notes named like their
 //                                     IMMEDIATE parent folder (`Alpha/Alpha.md`), see
 //                                     isFolderNotePath. `is:` is a namespace of
@@ -104,7 +107,7 @@ import { TAG_CH, TAG_RUN } from './tag-grammar';
 //     `[note:a>b]` (operator not adjacent) stay substring.
 // after:/before: are bare prefixed date operators (like path:/tag:); a quoted form
 // is accepted for symmetry though dates carry no spaces. `opened-after:` is one
-// more bare-prefix alternative inside the boundary group; it can never also bind
+// more bare-prefix alternative inside the boundary group (so is `created-after:`); it can never also bind
 // `after:` because the `after:` alternative needs the boundary char RIGHT before
 // it and in `opened-after:` that char is `-`. NEGATION_RE needs a LEADING `-`, so
 // the mid-token hyphen is not a `-term` either. `is:` is one more bare prefix; its
@@ -154,6 +157,7 @@ const INLINE_FILTER_RE = new RegExp(
     `|(?:^|\\s)(?:tag:(?<texp>#?${TAG_RUN})` +
     `|path:(?<ipath>"[^"]+"|\\S+)` +
     `|opened-after:(?<oafter>"[^"]+"|\\S+)` +
+    `|created-after:(?<cafter>"[^"]+"|\\S+)` +
     `|after:(?<dafter>"[^"]+"|\\S+)` +
     `|before:(?<dbefore>"[^"]+"|\\S+)` +
     `|is:(?<isval>\\S+)` +
@@ -326,6 +330,25 @@ function filterDate(
     return parseDateMs(prop ?? meta?.modified);
 }
 
+// The creation date `created-after:` judges a note by: the created property, else the
+// file's creation time (the "Created" the result rows show). WHY-NOT filterDate: its
+// modified-time fallback would list old notes that were only edited.
+function createdDateMs(chunk: ChunkMeta, createdProp: string, ctx: FilterContext | undefined): number | null {
+    return createdPropMs(chunk.metadata, createdProp) ?? ctx?.createdMs?.(chunk.note_path ?? '') ?? null;
+}
+
+// The first readable date of: `created` as indexed, `created` as written, the configured
+// property. As written, because the indexed field holds only an ISO date under the exact
+// lowercase key, so `Created:` or `January 1, 2026` would be missed. The configured one is
+// last because the Recency picker offers any date property, also `updated` or `due`.
+function createdPropMs(meta: ChunkMeta['metadata'], createdProp: string): number | null {
+    const propMs = (key: string): number | null => {
+        const raw = lookupProp(meta.properties, key);
+        return parseDateMs(Array.isArray(raw) ? raw[0] : raw);
+    };
+    return parseDateMs(meta.created) ?? propMs('created') ?? propMs(createdProp);
+}
+
 // Default date field for the permissive path (no ctx supplied): this vault's
 // `created` convention. The real search path always passes ctx.dateField.
 const DEFAULT_DATE_FIELD = { key: 'created' as RecencyKeyChoice, createdProp: 'created' };
@@ -411,6 +434,7 @@ interface ParsedGroups {
     dafter?: string;  // after:DATE
     dbefore?: string; // before:DATE
     oafter?: string;  // opened-after:DATE
+    cafter?: string;  // created-after:DATE
     isval?: string;   // is:VALUE
     word?: string;    // filter:WORD / f:WORD
     ftype?: string;   // .md / .canvas (standalone word)
@@ -436,6 +460,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     let dateAfter: string | null = null;
     let dateBefore: string | null = null;
     let openedAfter: string | null = null;
+    let createdAfter: string | null = null;
     let folderNote = false;
     const fileTypes = new Set<string>();
     const folderTerms: string[] = [];
@@ -482,7 +507,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const stripped = afterNegation.replace(INLINE_FILTER_RE, (...args: unknown[]): string => {
         // With named groups, the final replace() argument is the groups object.
         const groups = args[args.length - 1] as ParsedGroups;
-        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, isval, word, ftype, folder, thash } = groups;
+        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, cafter, isval, word, ftype, folder, thash } = groups;
 
         // Comparison `[key>n]` — operator present, colon optional. Routes by the
         // key's DECLARED type (key case preserved for property lookup):
@@ -534,6 +559,12 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
             openedAfter = v;
             return ' ';
         }
+        if (cafter !== undefined) {
+            const v = dateValue(cafter);
+            if (parseDateMs(v) === null) return args[0] as string;
+            createdAfter = v;
+            return ' ';
+        }
         if (dbefore !== undefined) {
             const v = dateValue(dbefore);
             if (endBoundMs(v) === null) return args[0] as string;
@@ -579,7 +610,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         includeFolders.length === 0 &&
         exclude.length === 0 && requiredPhrases.length === 0 &&
         numeric.length === 0 && numericMismatch.length === 0 &&
-        dateAfter === null && dateBefore === null && openedAfter === null &&
+        dateAfter === null && dateBefore === null && openedAfter === null && createdAfter === null &&
         !folderNote && fileTypes.size === 0;
 
     if (nothingExtracted) {
@@ -599,6 +630,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         dateAfter,
         dateBefore,
         openedAfter,
+        createdAfter,
         folderNote,
         fileTypes: fileTypes.size ? [...fileTypes] : null,
         numericTypeMismatch: numericMismatch.length ? numericMismatch : null,
@@ -707,6 +739,7 @@ const DECIDED_WITHOUT_INDEX: Record<keyof QueryFilters, boolean> = {
     numericTypeMismatch: false,
     dateAfter: false,
     dateBefore: false,
+    createdAfter: false, // the created property lives in the index
     exclude: false,
     requiredPhrases: false,
 };
@@ -761,6 +794,7 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
     const dateField = ctx?.dateField ?? DEFAULT_DATE_FIELD;
     // Same lower-bound semantics as afterMs, against the note's last-opened time.
     const openedAfterMs = f.openedAfter ? parseDateMs(f.openedAfter) : null;
+    const createdAfterMs = f.createdAfter ? parseDateMs(f.createdAfter) : null;
 
     const tagMatches = (chunkTags: string[], ft: string): boolean =>
         chunkTags.some(ct => ct === ft || ct.startsWith(ft + '/'));
@@ -826,6 +860,12 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
             if (dt === null) return false;
             if (afterMs !== null && dt < afterMs) return false;
             if (beforeBoundMs !== null && dt >= beforeBoundMs) return false;
+        }
+
+        // Creation-date filtering (see createdDateMs). No creation date → reject.
+        if (createdAfterMs !== null) {
+            const created = createdDateMs(chunk, dateField.createdProp, ctx);
+            if (created === null || created < createdAfterMs) return false;
         }
 
         // Last-opened filtering (see openedAfterActivityMs). No activity → reject.

@@ -35,7 +35,7 @@ import { parseDateMs } from './fusion';
 import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, phraseForMatch, resolveRelativeDate, WORD_FILTER_ALIAS_SRC, type RelativeDateSpan } from './query-parser';
 import { folderShorthandPath } from './folder-filter';
 
-export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'opened-after' | 'is' | 'filter' | 'prop';
+export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'created-after' | 'opened-after' | 'is' | 'filter' | 'prop';
 
 export interface PillToken {
     op: PillOp;
@@ -45,7 +45,7 @@ export interface PillToken {
 }
 
 // The KEYWORD operators the field auto-completes (typed as `tag:`, `path:`,
-// `after:`, `before:`, `opened-after:`, `is:`, `filter:`). These also commit as pills; bare `#tag`,
+// `after:`, `before:`, `created-after:`, `opened-after:`, `is:`, `filter:`). These also commit as pills; bare `#tag`,
 // `[key:value]`, and folder shorthand (`parsing/`) commit as pills too (a `tag`,
 // `prop`, and `folder` pill respectively — see deriveSuggestions()/pendingCommit()),
 // so every filter the backend understands now gets the same inline-pill treatment.
@@ -54,18 +54,19 @@ export interface PillToken {
 // after/before hints are SUFFIXES only — operatorHint() prefixes them with the
 // user's configured Recency date-field name at render time, because that field is
 // per-vault and these filters compare it, not a fixed `created` property.
-// `opened-after:` compares the last-opened time, never the Recency field, so its
-// hint stays unprefixed.
+// `created-after:` and `opened-after:` never compare the Recency field, so their
+// hints stay unprefixed.
 const OPS: Array<{ key: PillOp; hint: string }> = [
     { key: 'tag', hint: 'filter by #tag' },
     { key: 'path', hint: 'filter by folder' },
     { key: 'after', hint: 'on/after a date · 7d = last 7 days' },
     { key: 'before', hint: 'on/before a date · 7d = 7+ days ago' },
+    { key: 'created-after', hint: 'created on/after a date · 7d = last 7 days' },
     { key: 'opened-after', hint: 'opened on/after a date · 7d = last 7 days' },
     { key: 'is', hint: 'filter by note kind · folder notes' },
     { key: 'filter', hint: 'only notes containing the word · short: f:' },
 ];
-const TOK_RE = /^(tag|path|opened-after|after|before|is|filter):(.*)$/i;
+const TOK_RE = /^(tag|path|created-after|opened-after|after|before|is|filter):(.*)$/i;
 const WORD_FILTER_ALIAS_RE = new RegExp(`^${WORD_FILTER_ALIAS_SRC}(.+)$`);
 
 // A just-typed `filter:` / `f:` right before the caret: it becomes an empty pill.
@@ -120,8 +121,8 @@ export function operatorHint(op: PillOp, dateFieldLabel: string): string {
 
 // The ops whose value is a date (absolute or a `7d` span) and whose pill commits
 // the absolute date (datePillValue).
-function isDateOp(op: PillOp): op is DateOp | 'opened-after' {
-    return op === 'after' || op === 'before' || op === 'opened-after';
+function isDateOp(op: PillOp): op is DateOp | 'created-after' | 'opened-after' {
+    return op === 'after' || op === 'before' || op === 'created-after' || op === 'opened-after';
 }
 
 export interface PillQueryFieldCallbacks {
@@ -190,15 +191,19 @@ const FOLDER_NOTE_PILL: PillToken = { op: 'is', value: IS_FOLDER_NOTE };
 
 // The menu's rows, in display order. `dateFieldLabel` names the field
 // after:/before: compare (see operatorHint), so the rows say what they filter.
+// When that field is itself `created`, `created-after:` takes the place of `after:`:
+// two rows named "Created on/after" would be a riddle.
 export function filterMenuRows(dateFieldLabel: string): FilterMenuRow[] {
     const field = dateFieldLabel.charAt(0).toUpperCase() + dateFieldLabel.slice(1);
+    const fieldIsCreated = dateFieldLabel === 'created';
     return [
         { kind: 'starter', label: 'Tag', syntax: 'tag:', starter: 'tag:' },
         { kind: 'starter', label: 'Folder', syntax: 'path:', starter: 'path:' },
         { kind: 'starter', label: 'Contains word', syntax: 'filter:', starter: 'filter:' },
         // `[` alone summons the property-key menu; picking a key moves on to its values.
         { kind: 'starter', label: 'Property', syntax: '[key:value]', starter: '[' },
-        { kind: 'starter', label: `${field} on/after`, syntax: 'after:', starter: 'after:' },
+        { kind: 'starter', label: 'Created on/after', syntax: 'created-after:', starter: 'created-after:' },
+        ...(fieldIsCreated ? [] : [{ kind: 'starter' as const, label: `${field} on/after`, syntax: 'after:', starter: 'after:' }]),
         { kind: 'starter', label: `${field} on/before`, syntax: 'before:', starter: 'before:' },
         { kind: 'starter', label: 'Opened on/after', syntax: 'opened-after:', starter: 'opened-after:' },
         { kind: 'pill', label: 'Folder notes only', syntax: serializePill(FOLDER_NOTE_PILL), pill: FOLDER_NOTE_PILL },
@@ -323,6 +328,8 @@ export function serializePill(t: PillToken): string {
             return `after:${t.value}`;
         case 'before':
             return `before:${t.value}`;
+        case 'created-after':
+            return `created-after:${t.value}`;
         case 'opened-after':
             return `opened-after:${t.value}`;
         case 'is':
@@ -343,7 +350,7 @@ export function serializePill(t: PillToken): string {
 // What pill (if any) the trailing token would commit to on Space/Enter.
 // Unifies the committable surface forms so the keyboard handlers stay
 // identical across them:
-//   tag:/path:/after:/before:/opened-after:/is:value  → that op (TOK_RE)
+//   tag:/path:/after:/before:/created-after:/opened-after:/is:value  → that op (TOK_RE)
 //   folder shorthand (`parsing/`)   → a folder pill (raw token; normalized on commit)
 //   #tag                            → a tag pill (sans sigil)
 //   [key:value]  (closed bracket)   → a prop pill (split on first colon)
@@ -757,9 +764,9 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
             };
         }
 
-        // after: / before: / opened-after: — a typed span (`7d`) previews the one
+        // after: / before: / created-after: / opened-after: — a typed span (`7d`) previews the one
         // date it will commit; otherwise the presets matching what's typed + a
-        // free-entry hint. opened-after: is a lower bound, read like after:.
+        // free-entry hint. The *-after: ops are lower bounds, read like after:.
         const dateOp: DateOp = op === 'before' ? 'before' : 'after';
         const nowMs = ctx.nowMs;
         const hintRow = 'type a date (YYYY-MM-DD, YYYY-MM, YYYY) or a span: 7d, 2w, 3m, 1y';

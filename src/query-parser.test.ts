@@ -64,6 +64,7 @@ function filters(over: Partial<QueryFilters>): QueryFilters {
         dateAfter: null,
         dateBefore: null,
         openedAfter: null,
+        createdAfter: null,
         folderNote: false,
         fileTypes: null,
         numericTypeMismatch: null,
@@ -1202,6 +1203,67 @@ describe('matchesFilters / opened-after: with a modified-time lookup', () => {
     it('still ANDs with the other filters (a tag miss rejects a modified note)', () => {
         const both = filters({ openedAfter: '2026-10-23', tags: ['work'] });
         expect(matchesFilters(chunk, both, activityCtx({}, { 'A.md': boundMs }))).toBe(false);
+    });
+});
+
+describe('parseQuery / created-after: binding', () => {
+    it('created-after:7d binds only its own bound, as the absolute date', () => {
+        expect(parseQuery('standup created-after:7d', ctx())).toEqual({
+            cleanedQuery: 'standup', filters: filters({ createdAfter: '2026-10-23' }),
+        });
+    });
+
+    it('created-after:yesterday stays plain text', () => {
+        expect(parseQuery('created-after:yesterday', ctx())).toEqual({ cleanedQuery: 'created-after:yesterday', filters: null });
+    });
+});
+
+describe('matchesFilters / created-after:', () => {
+    const BOUND_MS = new Date(2026, 9, 23).getTime();
+    const f = filters({ createdAfter: '2026-10-23' });
+    const fileCreatedAt = (ms: number | undefined, createdProp = 'created'): FilterContext =>
+        ({ ...ctx(), dateField: { key: 'modified', createdProp }, createdMs: () => ms });
+
+    it('the created property wins over the file creation time', () => {
+        const old = makeChunk({ metadata: { created: '2026-01-01' } });
+        expect(matchesFilters(old, f, fileCreatedAt(NOW_MS))).toBe(false);
+    });
+
+    it('a custom created property is read', () => {
+        const recent = makeChunk({ metadata: { properties: { born: '2026-10-23' } } });
+        expect(matchesFilters(recent, f, fileCreatedAt(BOUND_MS - 1, 'born'))).toBe(true);
+    });
+
+    it('a note without the custom property is judged by its created property, not the file creation time', () => {
+        const old = makeChunk({ metadata: { created: '2026-01-01', properties: { created: '2026-01-01' } } });
+        expect(matchesFilters(old, f, fileCreatedAt(NOW_MS, 'born'))).toBe(false);
+    });
+
+    it.each([
+        ['another letter case', { Created: '2026-01-01' }],
+        ['a non-ISO date', { created: 'January 1, 2026' }],
+    ])('a created property with %s wins over the file creation time', (_case, properties) => {
+        const old = makeChunk({ metadata: { created: null, properties } });
+        expect(matchesFilters(old, f, fileCreatedAt(NOW_MS))).toBe(false);
+    });
+
+    it('the created property wins over a configured property that holds another date', () => {
+        const old = makeChunk({ metadata: { created: '2026-01-01', properties: { created: '2026-01-01', updated: '2026-10-29' } } });
+        expect(matchesFilters(old, f, fileCreatedAt(NOW_MS, 'updated'))).toBe(false);
+    });
+
+    it('without the property, a file created at the bound passes', () => {
+        expect(matchesFilters(makeChunk(), f, fileCreatedAt(BOUND_MS))).toBe(true);
+    });
+
+    it('an unreadable property falls back to the file creation time', () => {
+        const vague = makeChunk({ metadata: { created: 'some day' } });
+        expect(matchesFilters(vague, f, fileCreatedAt(BOUND_MS - 1))).toBe(false);
+    });
+
+    it('the modified time never stands in for a missing creation date', () => {
+        const edited = makeChunk({ metadata: { modified: '2026-10-29' } });
+        expect(matchesFilters(edited, f, fileCreatedAt(undefined))).toBe(false);
     });
 });
 

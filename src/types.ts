@@ -142,6 +142,10 @@ export interface QueryFilters {
     // A note with no recorded open never passes, unless FilterContext.modifiedMs
     // is supplied and its modified time is at/after D.
     openedAfter: string | null;
+    // `created-after:D` — the note's creation date is at/after D: the `created`
+    // property, then FilterContext.dateField.createdProp, then FilterContext.createdMs.
+    // Never the file modified time, and independent of the Recency key. Value grammar as dateAfter.
+    createdAfter: string | null;
     // `is:folder-note` — keep only folder notes: the file name (minus its last
     // extension) equals its IMMEDIATE parent folder's name, case-insensitive, and
     // the file is a note (md/canvas/base). Judged from note_path at query time
@@ -197,6 +201,9 @@ export interface FilterContext {
     // when SeekerSettings.openedAfterIncludesModified is on; absent ⇒ last-opened
     // alone decides.
     modifiedMs?: (path: string) => number | undefined;
+    // File creation epoch ms of a vault path on this device, read by `created-after:`
+    // for a note without a readable created property.
+    createdMs?: (path: string) => number | undefined;
     // SeekerSettings.folderAliases — typed folder shorthand words (`cth/`) expand to
     // themselves plus their target folder (`comm-to-human/`) in parseQuery. Absent
     // ⇒ no alias expansion.

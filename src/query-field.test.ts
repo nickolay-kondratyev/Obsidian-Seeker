@@ -135,6 +135,18 @@ describe('openedAfterPresets — the opened-after: suggestion rows', () => {
     });
 });
 
+describe('created-after: pill', () => {
+    it('GIVEN a query with created-after:7d WHEN seeded THEN it is a pill holding the absolute date', () => {
+        expect(queryDraftFromString('notes created-after:7d', NOW_MS)).toEqual({
+            text: 'notes', tokens: [{ op: 'created-after', value: '2026-10-23', key: undefined }],
+        });
+    });
+
+    it('re-parses as the same bound', () => {
+        expect(parseQuery(serializePill({ op: 'created-after', value: '2026-10-23' })).filters!.createdAfter).toBe('2026-10-23');
+    });
+});
+
 describe('serializePill — an opened-after: pill round-trips through the parser', () => {
     it('a committed opened-after pill re-parses as the same opened-after bound', () => {
         const value = openedAfterPresets(NOW_MS)[0].value;
@@ -428,12 +440,16 @@ describe('filter menu — rows offered', () => {
 
     it('shows the syntax each row stands for', () => {
         expect(filterMenuRows('created').map(r => r.syntax)).toEqual([
-            'tag:', 'path:', 'filter:', '[key:value]', 'after:', 'before:', 'opened-after:', 'is:folder-note',
+            'tag:', 'path:', 'filter:', '[key:value]', 'created-after:', 'before:', 'opened-after:', 'is:folder-note',
         ]);
     });
 
     it('labels the date rows with the vault\'s own date field', () => {
         expect(filterMenuRows('modified').map(r => r.label)).toContain('Modified on/after');
+    });
+
+    it('offers created-after: beside after: when the date field is the modified time', () => {
+        expect(filterMenuRows('modified').map(r => r.syntax)).toEqual(expect.arrayContaining(['created-after:', 'after:']));
     });
 });
 
@@ -465,6 +481,11 @@ describe('filter menu — picking a row', () => {
 
         it('WHEN Property then a value is picked THEN the typed text is kept beside the pill', () => {
             expect(textWithoutCommittedPartial(`${applyFilterMenuPick(typed, row('Property')).text}status:draft`, 'prop')).toBe('meeting notes ');
+        });
+
+        it('WHEN "Created on/after" is picked THEN its date presets commit created-after pills', () => {
+            const d = deriveSuggestions(applyFilterMenuPick(typed, row('Created on/after')).text, ctx());
+            expect(d.sugg.items[0]).toMatchObject({ op: 'created-after', value: '2026-10-23', hint: 'last 7 days' });
         });
 
         it('WHEN a date row is picked THEN the date presets show', () => {
