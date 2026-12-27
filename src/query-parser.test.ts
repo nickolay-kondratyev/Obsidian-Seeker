@@ -640,7 +640,7 @@ describe('parseQuery / cleaned query', () => {
 // matchesFilters / compileMatcher — Seek-specific filter application
 // =====================================================================
 
-describe('matchesFilters / tags (hierarchical, OR)', () => {
+describe('matchesFilters / tags (prefix, OR)', () => {
     it('parent filter matches child tag', () => {
         const c = makeChunk({ metadata: { tags: ['meetings/1x1'] } });
         expect(matchesFilters(c, filters({ tags: ['meetings'] }))).toBe(true);
@@ -651,14 +651,19 @@ describe('matchesFilters / tags (hierarchical, OR)', () => {
         expect(matchesFilters(c, filters({ tags: ['projects'] }))).toBe(true);
     });
 
-    it('partial-segment prefix does NOT false-match (meeting vs meetings)', () => {
+    it('a filter matches a longer tag that starts with it (meeting vs meetings)', () => {
         const c = makeChunk({ metadata: { tags: ['meetings'] } });
-        expect(matchesFilters(c, filters({ tags: ['meeting'] }))).toBe(false);
+        expect(matchesFilters(c, filters({ tags: ['meeting'] }))).toBe(true);
     });
 
-    it('plural sibling does NOT match (1x1 vs 1x1s)', () => {
+    it('a nested filter matches a longer last segment (1x1 vs 1x1s)', () => {
         const c = makeChunk({ metadata: { tags: ['meetings/1x1s'] } });
-        expect(matchesFilters(c, filters({ tags: ['meetings/1x1'] }))).toBe(false);
+        expect(matchesFilters(c, filters({ tags: ['meetings/1x1'] }))).toBe(true);
+    });
+
+    it('a tag shorter than the filter does NOT match (meetings vs meeting)', () => {
+        const c = makeChunk({ metadata: { tags: ['meeting'] } });
+        expect(matchesFilters(c, filters({ tags: ['meetings'] }))).toBe(false);
     });
 
     it('OR across multiple filter tags', () => {

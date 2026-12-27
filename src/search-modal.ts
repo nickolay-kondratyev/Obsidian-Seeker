@@ -14,6 +14,7 @@ import type { RecentSearches } from './recents';
 import { MATCH_STRENGTH_MIN_NOTES } from './types';
 import type { SearchOrchestrator } from './search';
 import type { UnfinishedFilter } from './query-parser';
+import { compileTagFilter } from './tag-grammar';
 import type { SeekerLogger } from './logger';
 import { QueryTimer, type FirstRowsSource, type QueryTiming } from './query-timing';
 import { ENGLISH_STOPWORDS } from './bm25';
@@ -1363,16 +1364,9 @@ export class SeekerSearchModal extends Modal {
         return new Set(Object.keys(raw).map(t => t.replace(/^#/, '').toLowerCase()));
     }
 
-    // Does a `tag:` filter match any real vault tag, using the SAME hierarchical
-    // rule the matcher applies (exact OR a `parent/` prefix)? `meetings/1x1`
-    // matches `meetings/1x1` and `meetings/1x1/child`, but NOT the sibling
-    // `meetings/1x1s` — so this predicts whether the pill will bind to anything.
+    // Does a `tag:` filter match any real vault tag? Same rule as the search itself.
     private tagBinds(filterTag: string): boolean {
-        const ft = filterTag.replace(/^#/, '').toLowerCase();
-        for (const vt of this.vaultTagSet) {
-            if (vt === ft || vt.startsWith(ft + '/')) return true;
-        }
-        return false;
+        return [...this.vaultTagSet].some(compileTagFilter(filterTag));
     }
 
     // Reconcile the row pool against the new result set in place. Each slot is

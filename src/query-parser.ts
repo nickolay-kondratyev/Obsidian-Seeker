@@ -10,7 +10,7 @@
 // Obsidian runtime shim.
 //
 // Supported operators (v1 — "proven port only"):
-//   #tag, #parent/child            -> tags (hierarchical)
+//   #tag, #parent/child            -> tags (prefix: compileTagFilter in tag-grammar.ts)
 //   tag:#x | tag:x                 -> tags
 //   path:pattern                   -> includePaths (fnmatch-style glob)
 //   [key:value]                    -> frontmatter match, Obsidian-style:
@@ -62,7 +62,7 @@
 //                                     stop-words; see phraseForMatch().
 //   -term                          -> exclude (note-level negation, Obsidian `-`)
 // Matched tokens are STRIPPED from the text and NOT re-injected: the residual
-// is pure semantic content for the embedder, and tag hierarchy is enforced by
+// is pure semantic content for the embedder, and tags are matched by
 // the filter layer, not by lossy slash->space flattening (removed 2026-05-16).
 //
 // Negation note: only BARE-WORD `-term` is supported. It mirrors Obsidian's
@@ -91,7 +91,7 @@ import { foldDiacritics, processQueryTerm } from './bm25';
 // scanner (tag-grammar.ts, where the full derivation comment lives): both
 // sides binding the same characters is what keeps a suggested/typed `#tag`
 // filter able to match what the chunker extracted (audit R2 #2).
-import { TAG_CH, TAG_RUN } from './tag-grammar';
+import { compileTagFilter, TAG_CH, TAG_RUN } from './tag-grammar';
 
 // Ported from search.py:25-30, then widened to Obsidian's full grammar.
 // Alternatives are tried left-to-right at each position, so the bracket and
@@ -824,8 +824,8 @@ export function filtersNeedNoIndex(f: QueryFilters): boolean {
 }
 
 /**
- * Compile a QueryFilters into a fast per-chunk predicate. Globs, lowercased
- * filter tags, numeric clauses, and parsed date bounds are computed ONCE here;
+ * Compile a QueryFilters into a fast per-chunk predicate. Globs, tag
+ * filters, numeric clauses, and parsed date bounds are computed ONCE here;
  * the returned closure is the hot path applied across every chunk to build the
  * match-mask. Ported from _apply_chunk_filters (search.py:565-657); frontmatter
  * matching diverges from the port toward Obsidian semantics. `ctx.dateField`
@@ -841,7 +841,7 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
     const pathRes = (f.includePaths ?? []).flatMap(p => [globToRegExp(p), globToRegExp(`*/${p}`)]);
     // Folder shorthand terms, normalized and lowercased once (hot-path check).
     const folderRuns = compileFolderSegments(f.includeFolders ?? []);
-    const filterTags = (f.tags ?? []).map(t => t.replace(/^#/, '').toLowerCase());
+    const tagFilters = (f.tags ?? []).map(compileTagFilter);
     // Obsidian-style property matching, precompiled once per query: substring +
     // case-insensitive + wikilink-aware by DEFAULT; a double-quoted value
     // (`[key:"v"]`) forces a whole-value exact match. The quote check runs on the
@@ -866,9 +866,6 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
     const openedAfterMs = f.openedAfter ? parseDateMs(f.openedAfter) : null;
     const createdAfterMs = f.createdAfter ? parseDateMs(f.createdAfter) : null;
 
-    const tagMatches = (chunkTags: string[], ft: string): boolean =>
-        chunkTags.some(ct => ct === ft || ct.startsWith(ft + '/'));
-
     return (chunk: ChunkMeta): boolean => {
         const meta = chunk.metadata;
         const notePath = chunk.note_path ?? '';
@@ -882,13 +879,12 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
         // Path inclusion (glob).
         if (pathRes.length > 0 && !pathRes.some(re => re.test(notePath))) return false;
 
-        // Tag filtering (hierarchical: "meetings" matches "meetings/1x1").
-        if (filterTags.length > 0) {
-            const chunkTags = (meta.tags ?? []).map(t => t.replace(/^#/, '').toLowerCase());
+        if (tagFilters.length > 0) {
+            const chunkTags = meta.tags ?? [];
             if (f.tagsMatchAll) {
-                if (!filterTags.every(ft => tagMatches(chunkTags, ft))) return false;
+                if (!tagFilters.every(matches => chunkTags.some(matches))) return false;
             } else {
-                if (!filterTags.some(ft => tagMatches(chunkTags, ft))) return false;
+                if (!tagFilters.some(matches => chunkTags.some(matches))) return false;
             }
         }
 

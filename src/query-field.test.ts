@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { propPillNumericError, datePillValue, datePresets, relativeSpanHint, matchingOps, operatorHint, openedAfterPresets, serializePill, pendingCommit, canCommit, pillValueFor, queryDraftFromString, isValueSuggestions, withPill, type PillToken } from './query-field';
 import { parseQuery, phraseForMatch } from './query-parser';
-import { textBeforeWordFilterStart, applyFilterMenuPick, deriveSuggestions, filterMenuRows, menuOwnsKeys, textWithoutCommittedPartial, toggleFilterMenu, type DeriveContext, type FilterMenuRow, type QueryDraft, type SuggestState } from './query-field';
+import { textBeforeWordFilterStart, applyFilterMenuPick, deriveSuggestions, enterAction, filterMenuRows, highlightedRow, isTagMenu, menuOwnsKeys, rowAfterArrow, textWithoutCommittedPartial, toggleFilterMenu, type DeriveContext, type FilterMenuRow, type QueryDraft, type SuggestState } from './query-field';
 import { SuggestEngine } from './suggest';
 import type { FilterContext, SeekerSettings } from './types';
 
@@ -657,5 +657,80 @@ describe('tag suggestions — committed filter pills scope the tag list', () => 
         expect(d.sugg.items.map(i => i.label)).toEqual(['#work', '#week']);
         expect(d.ghost).toBe('work');
         expect(seen).toEqual([]);
+    });
+});
+
+describe('Enter in the search box', () => {
+    const MODIFIED_ENTER = true;
+    const suggester = (): SuggestEngine => {
+        const app = {
+            metadataTypeManager: { getAllProperties: () => ({}) },
+            metadataCache: { getTags: () => ({ '#blocks-some-stuff': 2, '#blocks-other-stuff': 1 }), getFileCache: () => null },
+            vault: { getMarkdownFiles: () => [{ path: 'Work/a.md', parent: { path: 'Work' } }], getConfig: () => [] },
+        } as unknown as Parameters<SuggestEngine['build']>[0];
+        return new SuggestEngine().build(app, { honorIgnoredFolders: false } as unknown as SeekerSettings);
+    };
+    const menuFor = (text: string): SuggestState =>
+        deriveSuggestions(text, { suggester: suggester(), dateFieldLabel: 'created', nowMs: NOW_MS }).sugg;
+    const enter = (text: string, engaged = false, accel = false) => enterAction(text, menuFor(text), engaged, accel, NOW_MS);
+
+    it.each(['#blocks', 'tag:blocks', 'roadmap #blocks'])('GIVEN %s and only longer tags suggested WHEN Enter THEN the typed tag is committed', text => {
+        expect([menuFor(text).items.length, enter(text)]).toEqual([2, { type: 'commit', op: 'tag', value: 'blocks' }]);
+    });
+
+    it.each(['#blocks', 'tag:blocks', '#', 'tag:'])('GIVEN %s and the user moved into the menu WHEN Enter THEN the highlighted tag is accepted', text => {
+        expect(enter(text, true)).toEqual({ type: 'accept' });
+    });
+
+    it.each(['#', 'tag:', 'roadmap #'])('GIVEN the unfinished %s WHEN Enter THEN nothing is accepted or opened', text => {
+        expect(enter(text)).toEqual({ type: 'wait' });
+    });
+
+    it.each(['#', 'tag:', 'roadmap #'])('GIVEN the unfinished %s and its menu closed WHEN Enter THEN the selected result opens', text => {
+        expect(enterAction(text, { ...menuFor(text), open: false, items: [] }, false, false, NOW_MS)).toEqual({ type: 'submit' });
+    });
+
+    it.each([['#blocks', null], ['tag:blocks', null], ['path:Wo', 0], ['is:', 0]])('GIVEN the menu of %s just opened THEN the highlighted row = %s', (text, row) => {
+        expect(highlightedRow(menuFor(text), false)).toBe(row);
+    });
+
+    it('GIVEN a tag menu WHEN ↓ is pressed twice THEN it goes to the first row, then the second', () => {
+        const menu = menuFor('#blocks');
+        const first = rowAfterArrow(menu, false, 1);
+        expect([first, rowAfterArrow({ ...menu, active: first }, true, 1)]).toEqual([0, 1]);
+    });
+
+    it('GIVEN the date menu of after: WHEN ↓ is pressed THEN it goes to the second row (unchanged)', () => {
+        expect(rowAfterArrow(menuFor('after:'), false, 1)).toBe(1);
+    });
+
+    it.each(['#', '#blocks'])('GIVEN %s WHEN Cmd/Ctrl+Enter THEN it opens the result (unchanged)', text => {
+        expect(enter(text, false, MODIFIED_ENTER)).toEqual({ type: 'submit' });
+    });
+
+    it.each(['path:Wo', 'after:', 'is:'])('GIVEN another filter %s WHEN Enter THEN its suggestion is accepted (unchanged)', text => {
+        expect(enter(text)).toEqual({ type: 'accept' });
+    });
+
+    it('GIVEN the filter menu opened over a typed tag WHEN Enter THEN its row is accepted (unchanged)', () => {
+        expect(enterAction('#blocks', toggleFilterMenu(menuFor('#blocks'), 'created'), false, false, NOW_MS)).toEqual({ type: 'accept' });
+    });
+
+    it('GIVEN plain words WHEN Enter THEN the result opens (unchanged)', () => {
+        expect(enter('what would be')).toEqual({ type: 'submit' });
+    });
+
+    it.each([['#blo', true], ['tag:blo', true], ['path:Wo', false], ['roadmap', false]])('GIVEN %s THEN Ctrl+Space has a tag suggestion = %s', (text, expected) => {
+        expect(isTagMenu(menuFor(text))).toBe(expected);
+    });
+});
+
+describe('a tag typed up to its slash', () => {
+    it('GIVEN tag:area/ THEN the pill holds the tag without the slash', () => {
+        expect(pillValueFor('tag', 'area/', NOW_MS)).toBe('area');
+    });
+
+    it('GIVEN tag:/ THEN it stays text', () => {
+        expect(pillValueFor('tag', '/', NOW_MS)).toBeNull();
     });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractInlineTags } from './tag-grammar';
+import { compileTagFilter, extractInlineTags } from './tag-grammar';
 import { MarkdownChunker } from './chunker';
 
 describe('extractInlineTags — doc-side inline tag scan (audit R2 #2)', () => {
@@ -176,5 +176,22 @@ describe('chunker aliases — legacy singular alias: key (audit R2 #5)', () => {
         const chunks = chunker.chunkContent(content, 'Places/S.md');
         expect(chunks[0].metadata.aliases).toEqual(['The Saloon']);
         expect(chunks[0].metadata.tags).toEqual(['bars']);
+    });
+});
+
+describe('compileTagFilter: which tags a tag filter matches', () => {
+    it.each([
+        ['blocks', 'blocks', true],
+        ['blocks', 'blocks_because-of-x', true],
+        ['blocks', 'blocks-some-stuff', true],
+        ['blocks', 'blocks/nested', true],
+        ['blocks', 'blocksmith', true],
+        ['#Blocks', '#bLOCKS-x', true],
+        ['blocks', 'block', false],
+        ['blocks', 'un-blocks', false],
+        ['blocks', 'area/blocks', false],
+        ['#', 'blocks', false],
+    ])('GIVEN filter %s and tag %s THEN match = %s', (filter, tag, matches) => {
+        expect(compileTagFilter(filter)(tag)).toBe(matches);
     });
 });

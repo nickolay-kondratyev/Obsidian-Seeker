@@ -111,3 +111,22 @@ describe('GIVEN a note tagged in frontmatter, a note tagged inline, and an untag
         expect((await notePaths('#action')).sort()).toEqual([FRONTMATTER_TAG, INLINE_TAG]);
     });
 });
+
+describe('GIVEN no #blocks tag, only longer tags that start with it', () => {
+    const SOME_STUFF = 'SomeStuff.md';
+    const OTHER_STUFF = 'OtherStuff.md';
+
+    beforeEach(async () => {
+        s = new Scenario();
+        await s.boot({ recencyEpsilon: 0 });
+        s.vault.write(SOME_STUFF, `${TOKEN} some #blocks-some-stuff\n`, NOW_MS - 1_000);
+        s.vault.write(OTHER_STUFF, `---\ntags: [blocks-other-stuff]\n---\n${TOKEN} other\n`, NOW_MS - 2_000);
+        s.vault.write('Unrelated.md', `${TOKEN} unrelated #unblocks\n`, NOW_MS - 3_000);
+        await s.coldStart();
+    });
+    afterEach(async () => { await s.teardown(); });
+
+    it.each(['#blocks', 'tag:blocks', '#BLOCKS'])('WHEN searching only %s THEN the notes with the longer tags are listed', async query => {
+        expect(await notePaths(query)).toEqual([SOME_STUFF, OTHER_STUFF]);
+    });
+});

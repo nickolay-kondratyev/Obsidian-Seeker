@@ -23,6 +23,20 @@ import { parseAtoms } from './atoms';
 export const TAG_CH = "[^\\s!-,./:-@\\[-\\^`{-~\\u2000-\\u206F\\u2E00-\\u2E7F]";
 export const TAG_RUN = `${TAG_CH}+(?:/${TAG_CH}+)*`; // hierarchical: parent/child/...
 
+/**
+ * The ONE rule for which tags a `#x` / `tag:x` filter matches: every tag that starts with
+ * it, in any case (`blocks` matches `blocks`, `blocks/x`, `blocks-x` and `blocksmith`).
+ * A `#` in front is ignored on both sides; an empty filter matches nothing.
+ */
+export function compileTagFilter(filterTag: string): (tag: string) => boolean {
+    const prefix = tagKey(filterTag);
+    return tag => prefix !== '' && tagKey(tag).startsWith(prefix);
+}
+
+function tagKey(tag: string): string {
+    return tag.replace(/^#/, '').toLowerCase();
+}
+
 // A doc-side tag site: `#` preceded by start-of-line or whitespace. Obsidian
 // only recognizes free-standing tags — `foo#bar` and URL fragments are not
 // tags. Alternation instead of a lookbehind (lookbehind crashes iOS < 16.4,

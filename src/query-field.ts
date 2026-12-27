@@ -35,6 +35,7 @@ import { parseDateMs } from './fusion';
 import { FILE_TYPE_FILTER_EXTENSIONS, FRONTMATTER_FILTER_SRC, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseQuery, parseRelativeDateSpan, phraseForMatch, resolveRelativeDate, WORD_FILTER_ALIAS_SRC, type RelativeDateSpan } from './query-parser';
 import { folderShorthandPath } from './folder-filter';
 import { TAG_CH } from './tag-grammar';
+import { pointerMoved } from './pointer-moved';
 
 export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'created-after' | 'opened-after' | 'is' | 'filter' | 'frontmatter' | 'prop';
 
@@ -151,7 +152,7 @@ export interface PillQueryFieldCallbacks {
     // dismissEscapable() while it is true: in Obsidian the modal scope's Escape
     // runs in the window CAPTURE phase, before this field's keydown sees the key.
     onClaimsEscapeChange: (claimed: boolean) => void;
-    // Does this tag bind to a real vault tag (exact or hierarchical parent)?
+    // Does this tag bind to a real vault tag (compileTagFilter)?
     // Drives the warn-pill state for a `tag:` that matches nothing.
     validateTag: (tag: string) => boolean;
     // The user's search aliases, read on each Ctrl+Space or Tab.
@@ -244,13 +245,60 @@ export function toggleFilterMenu(current: SuggestState, dateFieldLabel: string):
     return { open: true, kind: 'filter', items, active: 0, hintRow: 'Add a filter' };
 }
 
-// Whether ↑/↓/Enter act on the open menu instead of the results. An op-kind
+// Whether ↑/↓ act on the open menu instead of the results (Enter: see enterAction). An op-kind
 // menu is a passive hint over a plain word being typed, so it needs deliberate
 // engagement first (see PillQueryField.menuEngaged); a value menu was summoned
 // by an explicit `op:` and the filter menu by clicking the icon, so both own
 // the keys from the start.
 export function menuOwnsKeys(sugg: SuggestState, engaged: boolean): boolean {
     return sugg.open && sugg.items.length > 0 && (sugg.kind !== 'op' || engaged);
+}
+
+/** Is the open menu the suggestions for the tag being typed (`#x` or `tag:x`)? */
+export function isTagMenu(sugg: SuggestState): boolean {
+    const first = sugg.items[0];
+    return sugg.open && first?.type === 'value' && first.op === 'tag';
+}
+
+/**
+ * The highlighted menu row, or null. A tag menu has none until the user moves into it: Enter
+ * keeps the typed tag, so a highlighted row would promise a pick that Enter does not make.
+ */
+export function highlightedRow(sugg: SuggestState, engaged: boolean): number | null {
+    return isTagMenu(sugg) && !engaged ? null : sugg.active;
+}
+
+/** The menu row that ↓ (`1`) or ↑ (`-1`) moves to; the first press into a tag menu takes the first row. */
+export function rowAfterArrow(sugg: SuggestState, engaged: boolean, delta: 1 | -1): number {
+    const from = highlightedRow(sugg, engaged);
+    return from === null ? 0 : Math.max(0, Math.min(from + delta, sugg.items.length - 1));
+}
+
+// A tag filter with no tag typed yet.
+const TAG_START_RE = /^(?:#|tag:#?)$/i;
+
+export type EnterAction =
+    | { type: 'accept' } // the highlighted menu row
+    | { type: 'commit'; op: PillOp; value: string; key?: string } // the typed filter, as a pill
+    | { type: 'wait' } // half a tag filter: nothing to do yet
+    | { type: 'submit' };
+
+/**
+ * What a desktop Enter does. An op-kind menu needs engagement, so Enter mid-sentence
+ * ("what would be↵") doesn't rewrite the field to "what would before:". A tag menu needs
+ * it too: a typed tag is already a complete (prefix) filter, and Enter must keep it.
+ * ⌘/Ctrl+Enter (`accel`) always means "open in new tab", so it skips value and filter menus.
+ */
+export function enterAction(text: string, sugg: SuggestState, engaged: boolean, accel: boolean, nowMs: number): EnterAction {
+    const menuTakesEnter = menuOwnsKeys(sugg, engaged) && (engaged || !isTagMenu(sugg));
+    if (menuTakesEnter && (sugg.kind === 'op' || !accel)) return { type: 'accept' };
+    if (accel) return { type: 'submit' };
+    const last = (text.match(/(\S*)$/)?.[1]) ?? '';
+    // The results may still be those of the text before it: do not open one. With the menu
+    // closed (Escape, no tag to suggest) ↑/↓ select results, so Enter opens the selected one.
+    if (isTagMenu(sugg) && TAG_START_RE.test(last)) return { type: 'wait' };
+    const pc = pendingCommit(last);
+    return pc && canCommit(pc.op, pc.value, nowMs) ? { type: 'commit', ...pc } : { type: 'submit' };
 }
 
 type DateOp = 'after' | 'before';
@@ -421,6 +469,8 @@ export function pillValueFor(op: PillOp, value: string, nowMs: number): string |
         const { cleanedQuery, filters } = parseQuery(serializePill({ op, value }));
         return cleanedQuery === '' && filters?.frontmatterPrefixes ? value : null;
     }
+    // `tag:area/`: a filter matches by prefix, and the parser would leave the slash as text.
+    if (op === 'tag') return value.replace(/\/+$/, '') || null;
     if (op === 'path') {
         // Quoted forms (`path:"My Folder/*"`) strip the syntax quotes so the pill
         // stores the bare glob; serializePill re-quotes when it has spaces.
@@ -836,7 +886,7 @@ export class PillQueryField {
     // ↑/↓/Enter — typing "what would be" then Enter should submit the query,
     // not rewrite the field to "what would before:". Value-kind menus only
     // open after an explicit `op:` prefix, so they keep the always-on arrow/
-    // Enter behavior. Tab remains the always-on accept affordance for both.
+    // Enter behavior, except that Enter keeps a typed tag (see enterAction). Tab remains the always-on accept affordance for both.
     // Reset on every re-derive (refresh) and on Escape-close.
     private menuEngaged = false;
 
@@ -1336,13 +1386,13 @@ export class PillQueryField {
         const menuOwnsArrows = menuOwnsKeys(this.sugg, this.menuEngaged);
         if (e.key === 'ArrowDown') {
             e.preventDefault();
-            if (menuOwnsArrows) { this.menuEngaged = true; this.sugg.active = Math.min(this.sugg.active + 1, this.sugg.items.length - 1); this.updateActive(); }
+            if (menuOwnsArrows) this.moveInMenu(1);
             else this.cb.onNavigate(1);
             return;
         }
         if (e.key === 'ArrowUp') {
             e.preventDefault();
-            if (menuOwnsArrows) { this.menuEngaged = true; this.sugg.active = Math.max(this.sugg.active - 1, 0); this.updateActive(); }
+            if (menuOwnsArrows) this.moveInMenu(-1);
             else this.cb.onNavigate(-1);
             return;
         }
@@ -1416,29 +1466,18 @@ export class PillQueryField {
                 this.blur();
                 return;
             }
-            // Accept a highlighted suggestion when the menu owns the keys (see
-            // menuOwnsKeys: an op-kind menu needs engagement, so Enter
-            // mid-sentence ("what would be↵") doesn't rewrite the field to "what
-            // would before:"). ⌘/Ctrl+Enter always means "open in new tab", so for
-            // a value or filter menu it skips straight to submit.
-            if (menuOwnsKeys(this.sugg, this.menuEngaged) && (this.sugg.kind === 'op' || !accel)) {
-                e.preventDefault();
-                this.accept(this.sugg.items[this.sugg.active]);
-                return;
-            }
-            const pc = pendingCommit(last);
-            if (pc && !accel && canCommit(pc.op, pc.value, Date.now())) {
-                e.preventDefault();
-                this.commit(pc.op, pc.value, pc.key);
-                return;
-            }
             e.preventDefault();
-            this.cb.onSubmit(accel);
+            const action = enterAction(text, this.sugg, this.menuEngaged, accel, Date.now());
+            if (action.type === 'accept') this.accept(this.sugg.items[this.sugg.active]);
+            else if (action.type === 'commit') this.commit(action.op, action.value, action.key);
+            else if (action.type === 'submit') this.cb.onSubmit(accel);
             return;
         }
-        if (e.key === ' ' && e.ctrlKey && this.expandSearchAlias()) {
-            e.preventDefault();
-            return;
+        if (e.key === ' ' && e.ctrlKey) {
+            // As for Tab: a tag the user moved to beats an alias.
+            const onTagRow = this.menuEngaged && isTagMenu(this.sugg);
+            if (!onTagRow && this.expandSearchAlias()) { e.preventDefault(); return; }
+            if (isTagMenu(this.sugg)) { e.preventDefault(); this.accept(this.sugg.items[this.sugg.active]); return; }
         }
         if (e.key === ' ') {
             // An uncommittable token (e.g. after:lastweek, or an unclosed
@@ -1540,7 +1579,7 @@ export class PillQueryField {
             if (i === this.selectedPill) pill.addClass('is-selected');
             if (t.op === 'tag' && !this.cb.validateTag(t.value)) {
                 pill.addClass('seeker-pill-warn');
-                pill.setAttr('aria-label', `No vault tag matches "${t.value}". Tag filtering is exact + hierarchical, so a sibling like "${t.value}s" won't match.`);
+                pill.setAttr('aria-label', `No vault tag starts with "${t.value}", so this filter finds nothing.`);
             }
             // D3 / audit R2 #10: a numeric comparison (`[price>50]`, value starts
             // with an operator) that can't be honored — either the key isn't a
@@ -1645,23 +1684,37 @@ export class PillQueryField {
         if (this.sugg.hintRow) {
             this.suggEl.createEl('li', { cls: 'seeker-sugg-hint', text: this.sugg.hintRow });
         }
+        const highlighted = highlightedRow(this.sugg, this.menuEngaged);
         this.sugg.items.forEach((it, i) => {
-            const li = this.suggEl.createEl('li', { cls: 'seeker-sugg-item' + (i === this.sugg.active ? ' is-active' : '') });
+            const li = this.suggEl.createEl('li', { cls: 'seeker-sugg-item' + (i === highlighted ? ' is-active' : '') });
             li.createSpan({ cls: 'seeker-sugg-label', text: it.label });
             // A filter row's hint is the syntax it stands for — set as code so the
             // menu also teaches what to type next time.
             if (it.hint) li.createSpan({ cls: 'seeker-sugg-meta' + (it.type === 'filter' ? ' seeker-sugg-syntax' : ''), text: it.hint });
             // Hover is a deliberate act on the menu, so it engages it — after
             // hovering, ↑/↓/Enter operate on the menu even for an op-kind one.
-            li.addEventListener('mouseenter', () => { this.menuEngaged = true; this.sugg.active = i; this.updateActive(); });
+            // A menu that opens under a resting pointer is not a hover.
+            li.addEventListener('mousemove', e => {
+                if (!pointerMoved(e) || (this.menuEngaged && this.sugg.active === i)) return;
+                this.menuEngaged = true;
+                this.sugg.active = i;
+                this.updateActive();
+            });
             li.addEventListener('click', () => this.accept(it));
             this.suggLis.push(li);
         });
         this.suggEl.show();
     }
 
+    private moveInMenu(delta: 1 | -1): void {
+        this.sugg.active = rowAfterArrow(this.sugg, this.menuEngaged, delta);
+        this.menuEngaged = true;
+        this.updateActive();
+    }
+
     private updateActive(): void {
-        this.suggLis.forEach((li, i) => li.toggleClass('is-active', i === this.sugg.active));
+        const highlighted = highlightedRow(this.sugg, this.menuEngaged);
+        this.suggLis.forEach((li, i) => li.toggleClass('is-active', i === highlighted));
         this.suggLis[this.sugg.active]?.scrollIntoView({ block: 'nearest' });
     }
 }

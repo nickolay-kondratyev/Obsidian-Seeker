@@ -115,6 +115,9 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **e1g.** A click on another word-filter pill moves the edit there; a click on the edited pill's label keeps it.
 - **e1h.** A Space that arrives only as an input event (Android keyboards) leaves the pill too.
 - **e1i.** A long phrase in the pill wraps; the search window does not scroll sideways.
+- **e1j.** Tag filter: Enter keeps the typed `#prefix` as the pill, also with a pointer resting on
+  the menu, and lists the notes with longer tags; Tab and Ctrl+Space accept the suggestion.
+  No row is highlighted until ↓ enters the menu; then Enter accepts it, and Ctrl+Space takes it over an alias.
 - **e9.** Blank search box, against a stand-in Visit History plugin: a file is selected at
   open even under a resting pointer; the icon opens its explanation by keyboard and click,
   Escape closes only that, the footer stays visible; when the plugin starts, its files lead,

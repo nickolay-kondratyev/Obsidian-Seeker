@@ -62,9 +62,9 @@ Inside the search window:
 | Key | Action |
 |---|---|
 | `↑` `↓` | Move through results. When the search box is empty: through your recent searches and last visited files |
-| `Enter` | Open the selected file, or re-run the selected recent search |
+| `Enter` | Open the selected file, or re-run the selected recent search. After a tag (`#blocks`): filter by the tag as you typed it |
 | `Cmd/Ctrl + Enter` | Open in a new tab (configurable in settings) |
-| `Tab` | Accept the autosuggestion |
+| `Tab` | Accept the autosuggestion. For tags, `Ctrl+Space` does the same |
 | `Shift + Enter` | Insert a link to the result into the current note |
 | `Cmd/Ctrl + N` | Create a note at the top of the vault, named after the typed words (filters left out), or open it if it exists. Empty box: an untitled note |
 | **copy link** (footer) | Copy a shareable `obsidian://` link that reopens this search |
@@ -144,7 +144,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 
 | Filter | Example | Meaning |
 |---|---|---|
-| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words list the notes right away, last visited first (see [Fast searches](#fast-searches-no-model)). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
+| Tag | `#project`, `#area/work` | Notes with a tag that starts with what you typed: `#blocks` finds `#blocks`, `#blocks/urgent` and `#blocks-some-stuff`. Capitals don't matter. `Enter` or `Space` keeps the tag as you typed it, even when only longer tags exist; to take a suggested tag, press `Tab` or `Ctrl+Space`, click it, or go to it with the arrow keys and press `Enter`. Type several to get notes with any of them. Tags with no other words list the notes right away, last visited first (see [Fast searches](#fast-searches-no-model)). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Folder word | `parsing/`, `projects/parsing/` | Only notes under that folder. See [Folder shortcuts and aliases](#folder-shortcuts-and-aliases). |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
@@ -170,9 +170,9 @@ Under **Settings → Seeker → Search aliases** you can give a short word a lon
 
 For notes you opened today, add `today` → `opened-after:0d`: `0d` means since the start of today, counted on the day you use the alias. `week` → `opened-after:7d` gives the last 7 days. By default, `opened-after:` also lists notes modified in that time (see [Filters](#filters)).
 
-Until you press one of these keys, the alias stays a normal search word. If you have moved into the suggestion list (arrow keys or pointer), `Tab` accepts the highlighted suggestion instead.
+Until you press one of these keys, the alias stays a normal search word. If you have moved into the suggestion list (arrow keys or pointer), `Tab` (for tags also `Ctrl+Space`) accepts the highlighted suggestion instead.
 
-On a Mac, `Ctrl+Space` may be taken by the system to switch the keyboard language. `Tab` works without any change. To use `Ctrl+Space` here, turn that shortcut off in the macOS keyboard settings.
+On a Mac, `Ctrl+Space` may be taken by the system to switch the keyboard language. `Tab` works without any change. To use `Ctrl+Space` in Seeker (aliases and tag suggestions), turn that shortcut off in the macOS keyboard settings.
 
 ## Exact file names
 

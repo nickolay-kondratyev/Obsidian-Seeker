@@ -579,6 +579,79 @@ test("e1i. word filter: a long phrase wraps inside the search window", async () 
 	}
 });
 
+/** Search aliases for the running plugin only: nothing is saved. */
+async function setSearchAliases(aliases: { alias: string; expansion: string }[]): Promise<void> {
+	await page.evaluate(([pluginId, rows]) => {
+		(window as unknown as { app: any }).app.plugins.plugins[pluginId].settings.searchAliases = rows;
+	}, [PLUGIN_ID, aliases] as const);
+}
+
+test("e1j. tag filter: Enter keeps the typed tag, Tab and Ctrl+Space accept the suggested one", async ({}, testInfo) => {
+	const TYPED = "e2eblocks";
+	const NOTES = { "e2e-tag-some.md": `${TYPED}-some-stuff`, "e2e-tag-other.md": `${TYPED}-other-stuff` };
+	const pillValue = page.locator(".seeker-pill-tag .seeker-pill-v");
+	const rows = page.locator(SEEKER_DOM.suggItem);
+	const clearPill = async (): Promise<void> => {
+		await page.keyboard.press("Backspace");
+		await expect(pillValue).toHaveCount(0);
+	};
+	for (const [notePath, tag] of Object.entries(NOTES)) await createAndIndexNote(notePath, `Harbour note about cranes and quays #${tag}\n`);
+	await openModal();
+	try {
+		// GIVEN only longer tags exist, and the menu opens under a pointer that rests on its second row
+		await page.keyboard.type(`#${TYPED}`);
+		await expect(rows).toHaveCount(2);
+		await rows.nth(1).hover();
+		await page.keyboard.press("Backspace");
+		await page.keyboard.type(TYPED.slice(-1));
+		await expect(rows).toHaveCount(2);
+		await page.waitForTimeout(RESTING_POINTER_EVENT_MS);
+		await expect(page.locator(`${SEEKER_DOM.suggItem}.is-active`)).toHaveCount(0);
+		// WHEN Enter is pressed THEN the typed tag is the filter and both notes are listed
+		await page.keyboard.press("Enter");
+		await expect(pillValue).toHaveText(TYPED);
+		await expect(page.locator(".seeker-pill-warn")).toHaveCount(0);
+		await expectResultsToShow(Object.keys(NOTES).map(titleOf));
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("tag-filter.png") });
+		// WHEN a suggestion key is pressed THEN the suggested tag is the filter
+		for (const key of ["Tab", "Control+Space"]) {
+			await clearPill();
+			await page.keyboard.type(`#${TYPED}-s`);
+			await expect(rows).toHaveCount(1);
+			await page.keyboard.press(key);
+			await expect(pillValue).toHaveText(`${TYPED}-some-stuff`);
+		}
+		// WHEN the user moves into the menu THEN the first row is highlighted, and Enter accepts it
+		await clearPill();
+		await page.keyboard.type(`#${TYPED}`);
+		await expect(rows).toHaveCount(2);
+		await page.keyboard.press("ArrowDown");
+		await expect(rows.nth(0)).toHaveClass(/is-active/);
+		const firstTag = (await rows.nth(0).locator(".seeker-sugg-label").innerText()).replace(/^#/, "");
+		await page.keyboard.press("Enter");
+		await expect(pillValue).toHaveText(firstTag);
+		// AND Ctrl+Space accepts it too, even when the typed text is also a search alias
+		await clearPill();
+		await setSearchAliases([{ alias: `#${TYPED}`, expansion: "alias-text" }]);
+		await page.keyboard.type(`#${TYPED}`);
+		await expect(rows).toHaveCount(2);
+		await page.keyboard.press("ArrowDown");
+		await page.keyboard.press("Control+Space");
+		await expect(pillValue).toHaveText(firstTag);
+		// WHEN Enter is pressed on a bare # THEN nothing is accepted and the window stays open
+		await clearPill();
+		await page.keyboard.type("#");
+		await page.keyboard.press("Enter");
+		await expect(pillValue).toHaveCount(0);
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("#");
+		await page.keyboard.press("Backspace");
+	} finally {
+		await setSearchAliases([]);
+		await closeModal();
+		for (const notePath of Object.keys(NOTES)) await deleteAndIndex(notePath);
+	}
+});
+
 const CUSTOM_SEARCHES_COMMAND_ID = `${PLUGIN_ID}:custom-searches`;
 const CUSTOM_SEARCH_COMMAND_NAME = "E2e custom";
 const CUSTOM_SEARCH_COMMAND_ID = `${PLUGIN_ID}:custom-search-e2e-custom`;
