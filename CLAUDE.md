@@ -14,6 +14,7 @@ On-device hybrid (dense semantic + BM25 lexical) vault search. Fork of Obsidian-
 - `npm run bench` / `bench:host` — THE indexing-performance bench (`docs/perf-bench.md`); run it when touching `src/search.ts` batching, `src/pacer.ts`, or `src/iframe-runner.ts` load/warmup.
 
 ## Workflow
+- Adding or changing user-facing functionality includes updating `README.md` in the same change.
 - Make every change in a git worktree on a new branch under `.worktree/`, never in the root checkout: the repo root is the live plugin folder of a dev Obsidian vault, which loads the root `main.js`.
 - When the relevant tests pass, land the change yourself, without asking: run `scripts/land.sh [patch|minor|major]` from the worktree. It re-runs typecheck and tests, merges into `main`, builds the root `main.js` and tags the version. The change is not done before that.
 
