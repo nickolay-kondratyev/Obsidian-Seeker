@@ -13,6 +13,7 @@ import type { ScoredChunk, SearchEntry, ClickEntry, SeekerSettings } from './typ
 import type { RecentSearches } from './recents';
 import { MATCH_STRENGTH_MIN_NOTES } from './types';
 import type { SearchOrchestrator } from './search';
+import type { UnfinishedFilter } from './query-parser';
 import type { SeekerLogger } from './logger';
 import { QueryTimer, type FirstRowsSource, type QueryTiming } from './query-timing';
 import { ENGLISH_STOPWORDS } from './bm25';
@@ -49,7 +50,10 @@ import { FILE_NAME_MATCH_LABEL, FILE_NAME_MATCH_TOOLTIP } from './file-name-matc
 
 // The line below file-name matches while the search runs.
 const SEARCHING_REST_STATUS = 'Searching the rest of your vault…';
-export const UNFINISHED_DATE_STATUS = 'Finish the date to search, for example 2026-11-26 or 7d (last 7 days).';
+export const UNFINISHED_FILTER_STATUS: Readonly<Record<UnfinishedFilter, string>> = {
+    date: 'Finish the date to search, for example 2026-11-26 or 7d (last 7 days).',
+    other: 'Finish the filter to search, or delete it.',
+};
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -1008,8 +1012,9 @@ export class SeekerSearchModal extends Modal {
         this.syncSimpleSearchView(query);
 
         // Half a filter is not a search for its text: the model would start for nothing.
-        if (this.orchestrator.endsInUnfinishedDateFilter(query)) {
-            this.renderStatus(UNFINISHED_DATE_STATUS);
+        const unfinishedFilter = this.orchestrator.unfinishedFilterAtEnd(query);
+        if (unfinishedFilter) {
+            this.renderStatus(UNFINISHED_FILTER_STATUS[unfinishedFilter]);
             return;
         }
 

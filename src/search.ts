@@ -50,7 +50,7 @@ import { sourceRowsOf, scannedSourceRows, similarityQueries, rankSimilarNotes, t
 import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
-import { parseQuery, endsInUnfinishedDateFilter, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
+import { parseQuery, unfinishedFilterAtEnd, type UnfinishedFilter, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
 import { termsRequiredByMention } from './mention-prefilter';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey, type DirectMatchRow } from './direct-match';
 import { filesNamed, leadingFileNameMatches } from './file-name-match';
@@ -3901,10 +3901,10 @@ export class SearchOrchestrator {
         return this.simpleSearchPlan(query, filterCtx, parsed) !== null;
     }
 
-    // True while the date of the query's last filter is still being typed: there is
-    // nothing to search for yet, so the modal must not start the model for it.
-    endsInUnfinishedDateFilter(query: string): boolean {
-        return endsInUnfinishedDateFilter(query, this.buildFilterContext());
+    // Not null while the query's last filter is still being typed: there is nothing to
+    // search for yet, so the modal must not start the model for it.
+    unfinishedFilterAtEnd(query: string): UnfinishedFilter | null {
+        return unfinishedFilterAtEnd(query, this.buildFilterContext());
     }
 
     // What a query is for the timing metrics: which lane answers it first.

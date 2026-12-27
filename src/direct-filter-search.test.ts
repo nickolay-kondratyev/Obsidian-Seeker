@@ -7,7 +7,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { App } from 'obsidian';
 import { Scenario } from './test-harness/scenario';
-import { SeekerSearchModal, UNFINISHED_DATE_STATUS } from './search-modal';
+import { SeekerSearchModal, UNFINISHED_FILTER_STATUS } from './search-modal';
 import { DEFAULT_SETTINGS, type ScoredChunk } from './types';
 import type { SeekerLogger } from './logger';
 
@@ -136,6 +136,23 @@ describe('GIVEN a model that is not loaded', () => {
         'WHEN the date in "%s" is not finished THEN the model is not loaded', async query => {
             const { modal, ensureLoaded, statuses } = openModal();
             void modal.runSearch(query);
-            expect([ensureLoaded.mock.calls.length, statuses]).toEqual([0, [UNFINISHED_DATE_STATUS]]);
+            expect([ensureLoaded.mock.calls.length, statuses]).toEqual([0, [UNFINISHED_FILTER_STATUS.date]]);
         });
+
+    it.each(['filter:', '#project f:', 'filter:"two wor', 'path:"My Fo', 'tag:', '[status:dr'])(
+        'WHEN the filter "%s" is not finished THEN the model is not loaded', async query => {
+            const { modal, ensureLoaded, statuses } = openModal();
+            void modal.runSearch(query);
+            expect([ensureLoaded.mock.calls.length, statuses]).toEqual([0, [UNFINISHED_FILTER_STATUS.other]]);
+        });
+
+    it.each([
+        ['filter:alpha', [VISITED_LAST]],
+        [`${CREATED_AFTER} #project work/ f:beta`, [VISITED_FIRST]],
+        ['filter:project', [VISITED_LAST, VISITED_FIRST, NEVER_VISITED, OLD]],
+    ])('WHEN searching the word filter "%s" THEN its notes are listed, last visited first, without the model', async (query, expected) => {
+        const { modal, paints, ensureLoaded } = openModal();
+        await modal.runSearch(query);
+        expect([ensureLoaded.mock.calls.length, paints.at(-1)]).toEqual([0, expected]);
+    });
 });

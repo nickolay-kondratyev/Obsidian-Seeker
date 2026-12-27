@@ -127,7 +127,7 @@ Seeker uses its embedding model only when your words need it. These searches ski
 
 | You type | Example | What you get |
 |---|---|---|
-| Only filters and tags, in any mix | `#project`, `path:"Work/*"`, `created-after:2026-11-26 #project work/` | The matching notes, last visited first, then last modified (see [Before you type](#before-you-type)) |
+| Only filters and tags, in any mix | `#project`, `path:"Work/*"`, `created-after:2026-11-26 #project work/`, `filter:budget` | The matching notes, last visited first, then last modified (see [Before you type](#before-you-type)) |
 | Only an id, with **Simple search** turned on | `tid_724_e` | Exact matches, then mentions (see [Direct matches and simple search](#direct-matches-and-simple-search)) |
 
 Anything else uses the model. With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.

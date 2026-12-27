@@ -642,16 +642,29 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
 
 // A date filter at the end of the query whose date has no value yet, or only its first digits.
 const TRAILING_DATE_START_RE = /(?:^|\s)(?:opened-|created-)?(?:after|before):"?[\d-]*$/;
+// Any other filter at the end of the query that has no value yet.
+const TRAILING_EMPTY_FILTER_RE = /(?:^|\s)(?:(?:tag|path|is|[Ff]ilter|[Ff]):"?|#)$/;
+// A quoted value or a property filter at the end of the query that is not closed yet.
+const TRAILING_OPEN_QUOTE_RE = /(?:^|\s)(?:path|[Ff]ilter|[Ff]):"[^"]*$/;
+const TRAILING_OPEN_PROPERTY_RE = /(?:^|\s)\[[^[\]:<>=]+[:<>=][^\]]*$/;
+
+export type UnfinishedFilter = 'date' | 'other';
 
 /**
- * True while the user is still typing the date of the last filter (`created-after:`).
- * parseQuery reads that as plain text, which nobody means to search for. Any other
- * value that is no date (`after:yesterday`) stays searchable text.
+ * The kind of the last filter while the user is still typing it (`created-after:`,
+ * `filter:`, `path:"My Fo`), else null. parseQuery reads such a filter as plain text,
+ * which nobody means to search for. A finished value that binds nothing
+ * (`after:yesterday`, `is:banana`) stays searchable text.
  */
-export function endsInUnfinishedDateFilter(query: string, ctx: FilterContext): boolean {
-    // The parsed text too: in `f:"the day before:"` the ending is part of a complete filter.
-    return TRAILING_DATE_START_RE.test(query.trimEnd())
-        && TRAILING_DATE_START_RE.test(parseQuery(query, ctx).cleanedQuery);
+export function unfinishedFilterAtEnd(query: string, ctx: FilterContext): UnfinishedFilter | null {
+    const typed = query.trimEnd();
+    const hasOpenQuote = (typed.match(/"/g)?.length ?? 0) % 2 === 1;
+    if (hasOpenQuote && TRAILING_OPEN_QUOTE_RE.test(typed)) return 'other';
+    // The parsed text: in `f:"the day before:"` the ending is part of a complete filter.
+    const text = parseQuery(typed, ctx).cleanedQuery;
+    if (TRAILING_DATE_START_RE.test(typed) && TRAILING_DATE_START_RE.test(text)) return 'date';
+    const isUnfinished = [TRAILING_EMPTY_FILTER_RE, TRAILING_OPEN_PROPERTY_RE].some(re => re.test(typed) && re.test(text));
+    return isUnfinished ? 'other' : null;
 }
 
 // Prefills of the "Search: opened today" / "Search: opened in last 7 days"
