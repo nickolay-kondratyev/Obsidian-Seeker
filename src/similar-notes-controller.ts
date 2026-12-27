@@ -16,6 +16,8 @@ export type SimilarNotesState =
     | { kind: 'loading'; notePath: string }
     | { kind: 'results'; notePath: string; results: ScoredChunk[] }
     | { kind: SimilarNotesEmptyReason; notePath: string }
+    // Semantic search is OFF: notes are not compared by meaning.
+    | { kind: 'semantic-off'; notePath: string }
     | { kind: 'error'; notePath: string };
 
 export interface SimilarNotesControllerDeps {
@@ -23,6 +25,8 @@ export interface SimilarNotesControllerDeps {
     emptyReason(notePath: string): Promise<SimilarNotesEmptyReason>;
     // The live mode (SeekerSettings.similarNotesMode), read at every query.
     mode(): SimilarityMode;
+    // Semantic search is ON (read at every query).
+    semanticSearch(): boolean;
     render(state: SimilarNotesState): void;
     // Timer for the index-changed debounce (the host passes its window's setTimeout).
     // Returns a cancel function.
@@ -95,6 +99,11 @@ export class SimilarNotesController {
         this.markStale();
     }
 
+    // Semantic search was switched ON or OFF.
+    semanticSearchChanged(): void {
+        this.markStale();
+    }
+
     dispose(): void {
         this.cancelIndexChange?.();
         this.cancelIndexChange = null;
@@ -135,6 +144,10 @@ export class SimilarNotesController {
         this.inFlight = true;
         this.stale = false;
         this.shownPath = notePath;
+        if (!this.deps.semanticSearch()) {
+            this.settle(generation, { kind: 'semantic-off', notePath });
+            return;
+        }
         this.deps.render({ kind: 'loading', notePath });
         try {
             const results = await this.deps.similarNotes(notePath, this.deps.mode());

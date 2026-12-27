@@ -28,10 +28,12 @@ class Fakes {
     scheduled: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
     failures: unknown[] = [];
     emptyReason: SimilarNotesEmptyReason = 'none-similar';
+    semanticSearch = true;
     readonly controller = new SimilarNotesController({
         similarNotes: notePath => new Promise((resolve, reject) => { this.queries.push({ notePath, resolve, reject }); }),
         emptyReason: async () => this.emptyReason,
         mode: () => 'best-chunk',
+        semanticSearch: () => this.semanticSearch,
         render: state => { this.rendered.push(state); },
         schedule: (fn, ms) => {
             const entry = { fn, ms, cancelled: false };
@@ -88,6 +90,30 @@ describe('needsRefresh — the gating decision', () => {
 
     it('is true when the shown note is current but stale (index or mode changed)', () => {
         expect(needsRefresh({ visible: true, activePath: A, shownPath: A, stale: true })).toBe(true);
+    });
+});
+
+describe('GIVEN semantic search is off and the panel shows a note', () => {
+    let fakes: Fakes;
+    beforeEach(() => {
+        fakes = new Fakes();
+        fakes.semanticSearch = false;
+        fakes.controller.setVisible(true);
+        fakes.controller.setActiveNote(A);
+    });
+
+    it('THEN it says that semantic search is off', () => {
+        expect(fakes.lastRendered()).toEqual({ kind: 'semantic-off', notePath: A });
+    });
+
+    it('THEN it asks for no similar notes', () => {
+        expect(fakes.queriedPaths()).toEqual([]);
+    });
+
+    it('WHEN semantic search is turned on THEN it asks for the similar notes', () => {
+        fakes.semanticSearch = true;
+        fakes.controller.semanticSearchChanged();
+        expect(fakes.queriedPaths()).toEqual([A]);
     });
 });
 

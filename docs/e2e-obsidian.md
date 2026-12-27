@@ -154,6 +154,7 @@ note" signal):
 | Folder notes, properties, file type, folder words and aliases, `-term`, `filter:word` | `src/inline-filters-search.test.ts` |
 | Saving, renaming and deleting custom commands | `src/custom-search-commands-wiring.test.ts` |
 | Badge, date and "no match" text; loading placeholders | `src/search-result-row.test.ts` |
+| Semantic search on/off | `src/semantic-search.test.ts` |
 | Direct matches | `src/direct-match-search.test.ts` |
 | File-name matches, with and without filters | `src/file-name-match-search.test.ts` |
 | Create, edit, rename, delete, image and open events → results | `src/live-vault-events.test.ts` |

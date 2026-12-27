@@ -18,6 +18,7 @@ Flat module layout; entry point is `main.ts` (esbuild bundles it to `../main.js`
 - Model-coupled: budget, seq buckets and tokenizer belong to the active model. **Revisit chunking when user-selectable models land.**
 
 ## Conventions
+- `mayUseModel(settings)` (`semantic-search.ts`) alone decides whether the embedding model or its tokenizer may be used. Every path that loads or calls them asks it and still does its text work when it says no: chunks get a missing vector (`isMissingVector`) and `FileRecord.textOnly`, which makes the note dirty once semantic search is ON. Readers of stored vectors MUST skip missing ones. Tests: `semantic-search.test.ts`.
 - Unit tests colocate as `foo.test.ts`. Test files with no same-named source (`atomic-commit.test.ts`, `drift-recovery.test.ts`, …) are cross-module invariant/scenario tests — do not "fix" the missing source file.
 - All index mutations go through the coordinator's write lock; full reindex nukes the DB and subsumes queued deltas.
 - Nothing may diff the index against the live vault file list before `app.workspace.onLayoutReady` (the list is partial until then → mass false deletes); `main.ts` gates boot work + `create` on it, background drains on `vaultFileListLoaded`.

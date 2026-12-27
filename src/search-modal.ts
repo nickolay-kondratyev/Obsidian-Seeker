@@ -8,6 +8,8 @@
 // PillQueryField) that serializes committed operator pills + free text back to
 // the inline-filter query string the search pipeline already parses.
 
+import { mayUseModel } from './semantic-search';
+import { SemanticSwitch, SEMANTIC_SWITCH_KEY, semanticSwitchModifier } from './semantic-switch';
 import { App, Modal, Notice, Platform, TFile, MarkdownView, MarkdownRenderer, Component, Scope, getAllTags, setIcon } from 'obsidian';
 import type { ScoredChunk, SearchEntry, ClickEntry, SeekerSettings } from './types';
 import type { RecentSearches } from './recents';
@@ -394,6 +396,7 @@ export class SeekerSearchModal extends Modal {
     private ensureModelLoaded: () => Promise<void>;
     private modelLoadPromise: Promise<void> | null = null;
     private modelLoadError: Error | null = null;
+    private semanticSwitch: SemanticSwitch | null = null;
 
     // Teardown for the mobile visualViewport listeners (keyboard-aware sizing).
     // Null on desktop / when visualViewport is unavailable.
@@ -446,6 +449,9 @@ export class SeekerSearchModal extends Modal {
         // Whether the Visit History plugin can be used. Optional (absent in tests /
         // headless): the window then shows no hint about it.
         private visitHistory: VisitHistoryStatus | null = null,
+        // Turns semantic search ON or OFF for good. MUST change `settings` before it first
+        // awaits. Optional (absent in tests / headless): the window then has no switch.
+        private setSemanticSearch: ((on: boolean) => Promise<void>) | null = null,
     ) {
         super(app);
         this.orchestrator = orchestrator;
@@ -540,6 +546,13 @@ export class SeekerSearchModal extends Modal {
             validateTag: tag => this.tagBinds(tag),
             searchAliases: () => this.settings.searchAliases,
         }, dateFieldLabel);
+        if (this.setSemanticSearch) {
+            this.semanticSwitch = new SemanticSwitch(this.field.rootEl, mayUseModel(this.settings), () => this.toggleSemanticSearch());
+            this.scope.register(['Mod'], SEMANTIC_SWITCH_KEY, () => {
+                this.toggleSemanticSearch();
+                return false;
+            });
+        }
         this.field.focus();
 
         // Seed from a custom command / built-in prefill / deep link
@@ -605,7 +618,7 @@ export class SeekerSearchModal extends Modal {
         // toast): the search glyph rests dimmed and brightens once the embedder
         // is ready. Warm opens set it on now (synchronous → no animation); cold
         // opens fade it in when a model-needing query loads the model on demand.
-        this.field.setModelReady(this.modelReady);
+        this.showModelReady();
 
         // Warm the search frame + BM25 the moment the modal opens, so the cold
         // IDB/frame/BM25 build overlaps the user's first keystrokes instead of
@@ -645,19 +658,49 @@ export class SeekerSearchModal extends Modal {
     private loadModel(): Promise<void> {
         if (this.modelReady) return Promise.resolve();
         if (!this.modelLoadPromise) {
-            this.modelLoadPromise = this.ensureModelLoaded().then(() => {
+            const load: Promise<void> = this.ensureModelLoaded().then(() => {
+                // Semantic search was switched while it loaded.
+                if (this.modelLoadPromise !== load) return;
                 this.modelReady = true;
                 this.modelLoadError = null;
                 if (this.closed) return;
-                this.field?.setModelReady(true);
+                this.showModelReady();
                 this.warmIndex();
             }).catch(err => {
-                this.modelLoadPromise = null;
-                this.modelLoadError = err instanceof Error ? err : new Error(String(err));
+                if (this.modelLoadPromise === load) {
+                    this.modelLoadPromise = null;
+                    this.modelLoadError = err instanceof Error ? err : new Error(String(err));
+                }
                 throw err;
             });
+            this.modelLoadPromise = load;
         }
         return this.modelLoadPromise;
+    }
+
+    // With semantic search OFF there is no model to wait for.
+    private showModelReady(): void {
+        this.field?.setModelReady(this.modelReady || !mayUseModel(this.settings));
+    }
+
+    private toggleSemanticSearch(): void {
+        if (!this.setSemanticSearch) return;
+        const on = !mayUseModel(this.settings);
+        void this.setSemanticSearch(on).catch(e => {
+            void this.logger.appendError('semantic-switch:save', e).catch(() => {});
+            new Notice('Seeker: could not save the semantic search setting. It applies until Obsidian restarts.');
+        });
+        this.semanticSwitch?.show(on);
+        // OFF released the model; ON loads it.
+        this.modelReady = false;
+        this.modelLoadPromise = null;
+        this.modelLoadError = null;
+        this.showModelReady();
+        // A failure is shown by the next search that needs the model.
+        if (on) void this.loadModel().catch(() => {});
+        // The listed results were ranked the other way.
+        this.completeResultsQuery = null;
+        this.scheduleSearch(this.lastQuery, true);
     }
 
     onClose(): void {
@@ -844,6 +887,9 @@ export class SeekerSearchModal extends Modal {
             grp(g => { kbd(g, 'Shift'); kbd(g, '↵'); g.createSpan({ text: ' insert link' }); }, 'seeker-foot-grp-insertlink');
         }
         grp(g => { kbd(g, Platform.isMacOS ? '⌘' : 'Ctrl'); kbd(g, 'N'); g.createSpan({ text: ' new note' }); }, 'seeker-foot-grp-newnote');
+        if (this.semanticSwitch) {
+            grp(g => { kbd(g, semanticSwitchModifier()); kbd(g, SEMANTIC_SWITCH_KEY.toUpperCase()); g.createSpan({ text: ' semantic on/off' }); }, 'seeker-foot-grp-semantic');
+        }
         // Copy a shareable obsidian://seeker deep-link for the CURRENT query. The
         // builder percent-encodes (so a `#tag`/`[k:v]` filter survives the URL
         // fragment delimiter) — the whole reason this exists, since a hand-typed
@@ -1397,7 +1443,9 @@ export class SeekerSearchModal extends Modal {
             if (this.indexEmpty) { this.renderNoIndex(); void this.checkIndexState(); return; }
             const empty = container.createDiv({ cls: 'seeker-empty' });
             empty.createDiv({ text: 'No notes match.' });
-            empty.createDiv({ cls: 'seeker-empty-sub', text: 'Try removing a filter.' });
+            empty.createDiv({ cls: 'seeker-empty-sub', text: mayUseModel(this.settings)
+                ? 'Try removing a filter.'
+                : 'Semantic search is off, so only notes with your words are listed. Turn it on, or try removing a filter.' });
             return;
         }
         // An indexed result is definitive proof the index is populated — clear any

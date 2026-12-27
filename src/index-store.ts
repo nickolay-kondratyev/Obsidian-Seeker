@@ -26,7 +26,7 @@
 
 import type { Chunk, ChunkMeta } from './types';
 import { packSignBits } from './binary';
-import { quantizeInt8, dequantizeInt8, type QuantVec } from './quant';
+import { quantizeInt8, dequantizeInt8, isMissingVector, type QuantVec } from './quant';
 import { sizeOfRow, type SizingRule, type StoreSizeRow } from './index-size';
 
 // Base IDB name. IndexedDB is ORIGIN-scoped and every Obsidian vault window
@@ -229,6 +229,9 @@ export interface FileRecord {
     // embed-path fix un-quarantines the fleet automatically).
     embedFailedChunks?: number;      // how many chunks are missing from chunk_ids
     embedFailPluginVersion?: string; // build that recorded the failure
+    // Some of the file's chunks were indexed for text only (semantic search was OFF) and have
+    // no vector (isMissingVector in quant.ts). Dirty as soon as the model may be used again.
+    textOnly?: true;
 }
 
 // Referential-integrity orphan finder: chunk_ids present in the index but
@@ -1063,7 +1066,7 @@ export class IndexStore {
         const found = await collectByKeyJump(
             tx.objectStore(STORE_EMBEDDINGS),
             ids,
-            v => { const rec = v as QuantVec; return dequantizeInt8(rec.q, rec.s); },
+            v => { const rec = v as QuantVec; return isMissingVector(rec) ? null : dequantizeInt8(rec.q, rec.s); },
         );
         return ids.map(id => found.get(id) ?? null);
     }

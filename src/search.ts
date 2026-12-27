@@ -37,7 +37,8 @@ import { concatPacked, topNIndices, packSignBits } from './binary';
 import { selectTopNIndices } from './select';
 import { poolCaps, POOL_FLOORS } from './pool';
 import { BinaryScorerWorker, binaryCandidatesAsync } from './binary-scorer';
-import { quantizeInt8, dequantizeInt8, type QuantVec } from './quant';
+import { quantizeInt8, dequantizeInt8, isMissingVector, missingQuantVec, type QuantVec } from './quant';
+import { mayUseModel, SemanticSearchOffError } from './semantic-search';
 import { VecReservoir, denseBgStats, calibratedConfidence, BG_RESERVOIR, MIN_BG_SAMPLE } from './dense-stats';
 import { bulkAppend, clearDevice, sidecarDirSignature, shouldReconcileSidecar, staleSidecarFormat, SIDECAR_FORMAT, bm25PathFor, writeBytesAtomic, ensureDir, listSidecarDeviceIds, listDeviceShards, compactDevice, coalesceSmallShards, type CompactResult, type CoalesceResult, type TierBytes, type SidecarSelf, isSameDeviceOtherVaultProducer } from './sidecar';
 import { migrateLegacySidecar, type LegacySidecarMigrationResult } from './legacy-sidecar-migration';
@@ -814,6 +815,7 @@ export class SearchOrchestrator {
             budgetMs?: number; shouldContinue?: () => boolean; addsSink?: DeltaAdd[]; storeWasEmpty?: boolean;
             removedSink?: string[]; removedBodiesSink?: Map<string, string>;
             metaPatchSink?: Array<{ id: string; meta: ChunkMeta }>;
+            textOnly?: boolean;
         } = {},
     ): Promise<{ entry: IndexCompleteEntry; sidecarJob: SidecarFlushJob | null; quarantineUnwound: number }> {
         // Per-bucket rolling-buffer embed. Each chunk lands in the buffer for
@@ -825,6 +827,9 @@ export class SearchOrchestrator {
         // The sizing is the same on every device, so a mid-pass recycle (GPU
         // crash, SafeInt overflow) that lands the session on WASM keeps
         // dispatching warmed shapes with no re-sizing.
+        // Decided once per pass. OFF: chunks are committed without a vector. A pass that
+        // started ON unwinds when the switch goes OFF; the next catch-up takes over.
+        const textOnly = budget.textOnly ?? !mayUseModel(this.settings);
         let totalChunks = 0;
         // Chunks reconciled WITHOUT embedding (chunk-diff, issue #5): id-stable
         // rows a diff kept (untouched / meta-patch / reindex-row). A pure
@@ -930,7 +935,8 @@ export class SearchOrchestrator {
         // the live vault and intersects ids (sidecar-sync), so stale records
         // never resolve — they only cost disk until reclaimed.
         const sidecarPending: Array<{ id: string; tiers: TierBytes; mtime: number }> = [];
-        if (this.coord.sidecarOn() && mode === 'full') {
+        // A text-only pass publishes nothing: this device's old vectors stay, to be reused when ON.
+        if (this.coord.sidecarOn() && mode === 'full' && !textOnly) {
             try {
                 // preserveSeqFloor: the rebuild's flushes must allocate ABOVE every
                 // shard deleted here — a peer may still hold the old files, and a
@@ -1004,6 +1010,7 @@ export class SearchOrchestrator {
             allChunkIds?: string[];
             keepIds?: Set<string>;
         }
+        const missingFp32 = new Float32Array(this.activeSpec().dim);
         // A chunk waiting in a bucket buffer: where to write its vector back.
         // tokens = the chunk's exact token count (from enforceTokenBudget) —
         // on wasm the dispatch pads to the batch max, so the honest
@@ -1114,12 +1121,12 @@ export class SearchOrchestrator {
             // good) fp32 — the index holds exactly these vectors. Cost: 384 adds
             // + a bounded reservoir insert per vector. Only consumed on a FULL
             // pass (see setMeta below); harmless to accumulate on a delta.
-            for (const v of fp32) {
+            if (!textOnly) for (const v of fp32) {
                 bgN++;
                 for (let d = 0; d < v.length; d++) bgSum[d] += v[d];
                 reservoir.add(v);
             }
-            const derived = fp32.map(v => ({ q: quantizeInt8(v), bin: packSignBits(v) }));
+            const derived = fp32.map(v => ({ q: textOnly ? missingQuantVec(v.length) : quantizeInt8(v), bin: packSignBits(v) }));
             // Chunk-diff commit (issue #5): a diffed file's record lists every
             // live id (stable rows kept in IDB + the embeds that landed), in the
             // document order allChunkIds preserved; without a plan this reduces
@@ -1139,11 +1146,12 @@ export class SearchOrchestrator {
                 chunk_ids: recordIds,
                 contentHash: fs.contentHash,
                 ...(failed > 0 ? { embedFailedChunks: failed, embedFailPluginVersion: PLUGIN_VERSION } : {}),
+                ...(textOnly ? { textOnly: true as const } : {}),
             });
             // Surface the committed rows for the incremental cache path (A1). Done
             // AFTER the IDB write so the sink only ever holds rows that truly landed.
             if (budget.addsSink) pushDeltaAdds(budget.addsSink, chunks, derived);
-            if (this.coord.sidecarOn()) {
+            if (this.coord.sidecarOn() && !textOnly) {
                 for (let i = 0; i < chunks.length; i++) {
                     sidecarPending.push({
                         id: chunks[i].chunk_id,
@@ -1154,7 +1162,7 @@ export class SearchOrchestrator {
             }
             commitMs += performance.now() - commitStart;
             totalChunks += chunks.length;
-            totalVectors += chunks.length;
+            if (!textOnly) totalVectors += chunks.length;
             perFileWallMs.push(performance.now() - fs.fileStart);
         };
 
@@ -1260,6 +1268,7 @@ export class SearchOrchestrator {
             // Any meta stamped for the partial index is still CORRECT (Fix A: current
             // identity, merely incomplete), and the next load's catch-up finishes it.
             if (this.disposed) break;
+            if (!textOnly && !mayUseModel(this.settings)) throw new SemanticSearchOffError();
             // Per-burst budget (incremental catch-up only): stop STARTING new files
             // once the wall-clock ceiling is spent or the app went hidden / search
             // resumed (shouldContinue→false). (The file-count cap is upstream — the
@@ -1417,9 +1426,13 @@ export class SearchOrchestrator {
             let budgeted: TokenBudgetResult;
             try {
                 const tbStart = performance.now();
-                budgeted = await enforceTokenBudget(fileChunks, ts => this.embedder.tokenCounts(ts), this.activeSpec().docPrefix);
+                // Counting takes the model's tokenizer, and only the model has a token limit.
+                budgeted = textOnly
+                    ? { chunks: fileChunks, counts: fileChunks.map(() => 0), splits: 0, overBudget: 0 }
+                    : await enforceTokenBudget(fileChunks, ts => this.embedder.tokenCounts(ts), this.activeSpec().docPrefix);
                 chunkMs += performance.now() - tbStart;
             } catch (e) {
+                if ((e as { code?: string } | null)?.code === 'DISPOSED') throw e;
                 filesSkippedError++;
                 await this.logger.appendError(`tokenBudget:${file.path}`, e);
                 continue;
@@ -1441,6 +1454,7 @@ export class SearchOrchestrator {
             let embedChunks = fileChunks;
             let embedCounts = budgeted.counts;
             let keepIds: Set<string> | undefined;
+            let keepsTextOnly = false;
             const allChunkIds = fileChunks.map(c => c.chunk_id);
             // All THREE sinks gate the diff — a partially-wired caller would
             // refresh IDB meta while silently dropping the frame-row patches,
@@ -1455,6 +1469,7 @@ export class SearchOrchestrator {
                     });
                     if (plan) {
                         keepIds = plan.keepIds;
+                        keepsTextOnly = textOnly && plan.hadTextOnly;
                         chunksReconciled += plan.keepIds.size;
                         const nextChunks: Chunk[] = [];
                         const nextCounts: number[] = [];
@@ -1496,6 +1511,7 @@ export class SearchOrchestrator {
                         note_path: file.path, mtimeMs,
                         chunk_ids: allChunkIds.filter(id => keepIds.has(id)),
                         contentHash,
+                        ...(keepsTextOnly ? { textOnly: true as const } : {}),
                     });
                     recordCommit(file.path);
                     committedFilePaths.push(file.path);
@@ -1517,6 +1533,10 @@ export class SearchOrchestrator {
             };
             for (let slot = 0; slot < embedChunks.length; slot++) {
                 const c = embedChunks[slot];
+                if (textOnly) {
+                    await resolveChunk({ fs, slot, input: '', tokens: 0 }, missingFp32);
+                    continue;
+                }
                 const input = embedInput(c, this.activeSpec().docPrefix);
                 // Token-exact routing: the bucket is the smallest warmed rung
                 // ≥ the input's REAL token count, so truncation cannot fire
@@ -1687,7 +1707,8 @@ export class SearchOrchestrator {
             embeddingDim: identity.dim,
             lastIndexedAt: new Date().toISOString(),
             schemaVersion: META_SCHEMA_VERSION,
-            modelId: identity.modelId,
+            // A text-only delta adds no vectors: the stored ones stay their model's.
+            modelId: textOnly && !sawWholeCorpus ? prevMeta.modelId : identity.modelId,
             // Identity: a full reindex — or a cold first-build (sawWholeCorpus) —
             // stamps the live build; an ordinary incremental preserves prevMeta so a
             // delta can't falsely re-stamp a stale index as current (mirrors bgMean /
@@ -1736,6 +1757,7 @@ export class SearchOrchestrator {
         // loudly (2026-06-03: 668/2190 skipped had reported pass:true).
         const skipRate = files.length > 0 ? filesSkippedError / files.length : 0;
         const SKIP_RATE_FAIL = 0.02; // >2% of files skipped ⇒ fail the run
+        if (textOnly) checks.push('ℹ️ semantic search is off: indexed for text only, no vectors');
         if (embedRecycles > 0) checks.push(`♻️ recycled embed session ${embedRecycles}× — ORT WebGPU overflow recovery (see embedder.recycle)`);
         if (filesSkippedError > 0) {
             const tag = skipRate > SKIP_RATE_FAIL ? '❌' : '⚠️';
@@ -1770,7 +1792,7 @@ export class SearchOrchestrator {
         // (WASM has no GPU pool to reclaim); best-effort — a cleanup failure must
         // not fail an otherwise-good index, and recycle() leaves the embedder
         // loaded and usable on success regardless.
-        if (mode === 'full' && this.embedder.device === 'webgpu') {
+        if (mode === 'full' && !textOnly && this.embedder.device === 'webgpu') {
             const recycleStart = performance.now();
             try {
                 await this.embedder.recycle();
@@ -2125,6 +2147,7 @@ export class SearchOrchestrator {
             // the quarantine field comment), wedging every computeDelta caller.
             if (this.isQuarantined(f.path)) continue;
             const prev = stored.get(f.path);
+            if (prev?.textOnly && mayUseModel(this.settings)) { dirty.push(f.path); continue; }
             let decision = classifyFileDelta(prev, f.stat.mtime, undefined, PLUGIN_VERSION);
             if (decision === 'check-bytes') {
                 try {
@@ -2224,6 +2247,7 @@ export class SearchOrchestrator {
             let bgN = 0;
             const reservoir = new VecReservoir(BG_RESERVOIR);
             for (const qv of vecs) {
+                if (isMissingVector(qv)) continue;
                 const v = dequantizeInt8(qv.q, qv.s);
                 bgN++;
                 for (let d = 0; d < v.length; d++) bgSum[d] += v[d];
@@ -2281,7 +2305,10 @@ export class SearchOrchestrator {
         // round, so there is no point spinning the engine up yet — the catch-up
         // drain that does embed runs it. The pre-pass memoises path → sha256, which
         // the embed loop reuses (validated against the live mtime).
-        if (opts.embed) {
+        // With semantic search OFF there is nothing to defer: indexing for text needs no model.
+        const textOnly = !mayUseModel(this.settings);
+        const indexNow = textOnly || (opts.embed && this.embedder.loaded);
+        if (indexNow) {
             const dirtyImages = dirtyPaths
                 .map(p => this.app.vault.getAbstractFileByPath(p))
                 .filter((f): f is TFile => f instanceof TFile);
@@ -2320,7 +2347,7 @@ export class SearchOrchestrator {
                 // instead of re-embedding. Deleted paths lose their chunks in phase 1,
                 // so harvest them FIRST; only worth it when this pass will embed.
                 const carryOver = new Map<string, { q: QuantVec; sign: Uint8Array }>();
-                const wantCarryOver = opts.embed && this.embedder.loaded;
+                const wantCarryOver = opts.embed && !textOnly && this.embedder.loaded;
                 if (wantCarryOver) await this.harvestCarryOverInto(carryOver, deletedPaths);
 
                 // The change-set the incremental cache path consumes: ids removed
@@ -2363,6 +2390,8 @@ export class SearchOrchestrator {
                 let sidecarHydrated = 0;
                 let carriedOver = 0;
                 let engineUnwound = 0;
+                // This pass gives live rows the vector they were indexed without.
+                let fillsVectors = false;
                 // Paths this burst actually committed (now non-dirty). Drives the
                 // catch-up drain's advance-by-real-progress (see the computation after
                 // the embed block, and drainCatchUp).
@@ -2376,9 +2405,9 @@ export class SearchOrchestrator {
                 // A pre-stamp index (modelId undefined) is english-r2 by
                 // construction — same default as main.ts warnOnModelIndexDrift.
                 const metaModel = (await this.store.getMeta()).modelId ?? LEGACY_ENGLISH_MODEL_ID;
-                const modelDrift = opts.embed
+                const modelDrift = opts.embed && !textOnly
                     && this.embedder.loaded && metaModel !== this.activeSpec().key;
-                if (opts.embed && !modelDrift && indexable.length > 0) {
+                if (indexNow && !modelDrift && indexable.length > 0) {
                     const allDirty = indexable
                         .map(p => this.app.vault.getAbstractFileByPath(p))
                         .filter((f): f is TFile => f instanceof TFile);
@@ -2407,6 +2436,7 @@ export class SearchOrchestrator {
                     // deletion now happens per-file at the point of truth (the
                     // engine's diff, carryOverHydrate, dedupViaSidecar), so a
                     // dirty file's old chunks stay searchable until replaced.
+                    if (!textOnly) fillsVectors = await this.anyTextOnly(toEmbed);
                     const afterCarry = await this.carryOverHydrate(toEmbed, carryOver);
                     carriedOver = toEmbed.length - afterCarry.length;
                     // Dedup-before-embed: hydrate the files the sidecar already covers
@@ -2432,6 +2462,7 @@ export class SearchOrchestrator {
                             {
                                 budgetMs: opts.budgetMs, shouldContinue: opts.shouldContinue, addsSink: adds, storeWasEmpty,
                                 removedSink: removedIds, removedBodiesSink: removedBodies, metaPatchSink: metaPatches,
+                                textOnly,
                             });
                         embedded = engineOut.entry;
                         sidecarJob = engineOut.sidecarJob;
@@ -2478,7 +2509,9 @@ export class SearchOrchestrator {
                     // under the chunk-diff — stable rows applyDelta would keep), so an
                     // unwound pass rebuilds from IDB truth too.
                     const skippedBecause = carriedOver > 0 ? 'carry-over'
-                        : engineUnwound > 0 ? 'quarantine-unwind' : undefined;
+                        : engineUnwound > 0 ? 'quarantine-unwind'
+                        // applyDelta adds only new ids, so it would keep these rows without one.
+                        : fillsVectors ? 'vectors-filled' : undefined;
                     let applyDeltaMs: number | undefined;
                     this.lastDeltaFallbackReason = null;
                     if (!skippedBecause) {
@@ -2543,6 +2576,11 @@ export class SearchOrchestrator {
                 //   instead by the shrinking dirty set on the next computeDelta, so it
                 //   needs no separate return field.)
                 return { deletedPaths: deletedPaths.length, deletedChunks, embedded, deferredEmbed, sidecarHydrated, carriedOver, committedPaths };
+            } catch (e) {
+                // Files committed before the throw (semantic search switched OFF mid-pass) are in
+                // the store but not in the resident caches.
+                this.invalidateBm25Cache();
+                throw e;
             } finally {
                 if (deltaTelemetry) deltaTelemetry.mutexHoldMs = parseFloat((performance.now() - mutexStart).toFixed(2));
                 release();
@@ -2581,6 +2619,11 @@ export class SearchOrchestrator {
             if (!this.reconcileGhostDirt()) this.maybePersistResidentBm25();
         }
         return result;
+    }
+
+    private async anyTextOnly(files: TFile[]): Promise<boolean> {
+        for (const f of files) if ((await this.store.getFileRecord(f.path))?.textOnly) return true;
+        return false;
     }
 
     // Ghost-dirt safety valve (issue #5). The only discard-path tombstones left
@@ -2650,7 +2693,7 @@ export class SearchOrchestrator {
         path: string,
         fileChunks: Chunk[],
         budget: { addsSink?: DeltaAdd[]; removedSink: string[]; removedBodiesSink: Map<string, string>; metaPatchSink: Array<{ id: string; meta: ChunkMeta }> },
-    ): Promise<{ keepIds: Set<string>; embedIds: Set<string> } | null> {
+    ): Promise<{ keepIds: Set<string>; embedIds: Set<string>; hadTextOnly: boolean } | null> {
         const rec = await this.store.getFileRecord(path);
         if (!rec || rec.chunk_ids.length === 0) return null;
         const newIds = new Set(fileChunks.map(c => c.chunk_id));
@@ -2679,7 +2722,10 @@ export class SearchOrchestrator {
             // 4-store transactions inside the write mutex is exactly the
             // per-commit IDB tax this fix exists to remove.
             const reindexRows: Chunk[] = [];
+            const withoutVector = rec.textOnly && mayUseModel(this.settings)
+                ? await this.idsWithoutVector(stable.map(c => c.chunk_id)) : new Set<string>();
             for (const c of stable) {
+                if (withoutVector.has(c.chunk_id)) { embedIds.add(c.chunk_id); continue; }
                 const old = oldMetas.get(c.chunk_id);
                 if (!old) { embedIds.add(c.chunk_id); continue; }   // meta row missing (torn IDB) — re-embed heals
                 // The vector-reuse license (see the method comment): identical
@@ -2718,7 +2764,12 @@ export class SearchOrchestrator {
             }
             if (metaPuts.length > 0) await this.store.putChunkMetas(metaPuts);
         }
-        return { keepIds, embedIds };
+        return { keepIds, embedIds, hadTextOnly: rec.textOnly === true };
+    }
+
+    private async idsWithoutVector(ids: string[]): Promise<Set<string>> {
+        const vectors = await this.store.getEmbeddingsByIds(ids);
+        return new Set(ids.filter((_, i) => vectors[i] === null));
     }
 
     // Incremental cache maintenance (Seek scaling A1). Mutate the live BM25 index +
@@ -2952,7 +3003,7 @@ export class SearchOrchestrator {
     // vault, and writes only the intersection that isn't already in IDB. Returns
     // null when the sidecar is off. Idempotent: a warm index hydrates nothing.
     async hydrateSidecar(): Promise<HydrateResult | null> {
-        if (!this.coord.sidecarOn()) return null;
+        if (!this.canReadSidecar()) return null;
         // Was the index empty BEFORE this hydrate? Captured outside the mutex; a race
         // that populates it concurrently only costs the identity stamp below (degrades
         // to the un-stamped path), never correctness.
@@ -3016,7 +3067,7 @@ export class SearchOrchestrator {
     // — otherwise a not-yet-synced sidecar would leave the index empty. The device's
     // OWN shard is kept (it's a producer too), so its local-only chunks re-hydrate.
     async rebuildFromSidecar(): Promise<HydrateResult | null> {
-        if (!this.coord.sidecarOn()) return null;
+        if (!this.canReadSidecar()) return null;
         const expect = expectationFor(this.liveIdentity());
         const producers = await rankAcceptedProducers(this.app.vault.adapter, this.coord.dir!, expect, this.sidecarSelf());
         if (producers.length === 0) {
@@ -3215,7 +3266,7 @@ export class SearchOrchestrator {
     // deliberately bypass this and call hydrateSidecar() directly (explicit
     // user / recovery intent must never be gated).
     async reconcileSidecarIfChanged(): Promise<HydrateResult | null> {
-        if (!this.coord.sidecarOn()) return null;
+        if (!this.canReadSidecar()) return null;
         const sig = await sidecarDirSignature(this.app.vault.adapter, this.coord.dir!, this.sidecarSelf());
         const prev = this.lastReconcileSig ?? this.loadPersistedReconcileSig();
         if (!shouldReconcileSidecar(sig, prev, await this.indexIsEmpty())) {
@@ -3357,7 +3408,7 @@ export class SearchOrchestrator {
     // and its own edit churn would otherwise pile up unbounded. Called at most once per
     // session from periodicReconcile. Returns null when the sidecar is off.
     async compactOwnSidecar(): Promise<CompactResult | null> {
-        if (!this.coord.sidecarOn()) return null;
+        if (!this.canReadSidecar()) return null;
         const adapter = this.app.vault.adapter;
         const dir = this.coord.dir!;
         const dev = this.logger.producerId;
@@ -3437,7 +3488,7 @@ export class SearchOrchestrator {
     // rules). Under the write lock so no delta/hydrate changes the index between
     // the trust check, the rewrite and the delete. Null when the sidecar is off.
     async migrateLegacyOwnSidecar(): Promise<LegacySidecarMigrationResult | null> {
-        if (!this.coord.sidecarOn() || this.disposed) return null;
+        if (!this.canReadSidecar() || this.disposed) return null;
         const adapter = this.app.vault.adapter;
         const dir = this.coord.dir!;
         const sigBefore = await sidecarDirSignature(adapter, dir, this.sidecarSelf());
@@ -3604,6 +3655,12 @@ export class SearchOrchestrator {
         return { deviceId: this.logger.deviceId, producerId: this.logger.producerId };
     }
 
+    // Matching the sidecar's chunk ids takes the model's tokenizer, so with semantic search
+    // OFF nothing is read from it: its vectors are not used then either.
+    private canReadSidecar(): boolean {
+        return this.coord.sidecarOn() && mayUseModel(this.settings);
+    }
+
     private hydrateDeps(reChunk: () => Promise<ReChunkedNote[]>, addsSink?: DeltaAdd[]): HydrateDeps {
         return {
             adapter: this.app.vault.adapter,
@@ -3611,7 +3668,14 @@ export class SearchOrchestrator {
             expect: expectationFor(this.liveIdentity()),
             self: this.sidecarSelf(),
             reChunk,
-            existingIds: async () => new Set((await this.store.listAllMeta()).map(c => c.chunk_id)),
+            existingIds: async () => {
+                const ids = new Set((await this.store.listAllMeta()).map(c => c.chunk_id));
+                // A note indexed for text only still needs its vectors from the sidecar.
+                for (const rec of await this.store.listFileRecords()) {
+                    if (rec.textOnly) for (const id of rec.chunk_ids) ids.delete(id);
+                }
+                return ids;
+            },
             putQuantized: async (chunks, tiers) => {
                 await this.store.putBatchQuantized(chunks, tiers);
                 // After the IDB write, so the sink holds only rows that landed.
@@ -3655,7 +3719,7 @@ export class SearchOrchestrator {
         removedBodiesSink?: Map<string, string>,
         metaPatchSink?: Array<{ id: string; meta: ChunkMeta }>,
     ): Promise<TFile[]> {
-        if (!this.coord.sidecarOn() || files.length === 0) return files;
+        if (!this.canReadSidecar() || files.length === 0) return files;
         // Same chunk_id-reproduction requirement as reChunkLive: apply the
         // token-budget split so split notes match the sidecar (without it this
         // dedup silently missed every long note and re-embedded it). The model
@@ -3772,7 +3836,7 @@ export class SearchOrchestrator {
                 if (!rec || rec.chunk_ids.length === 0) continue;
                 const tiers = await this.store.getTiersByIds(rec.chunk_ids);
                 for (const t of tiers) {
-                    if (t) map.set(embedInput(t.chunk, this.activeSpec().docPrefix), { q: t.q, sign: t.sign });
+                    if (t && !isMissingVector(t.q)) map.set(embedInput(t.chunk, this.activeSpec().docPrefix), { q: t.q, sign: t.sign });
                 }
             } catch (e) {
                 // Carry-over is a pure optimization (reuse the identical vector on a
@@ -3894,10 +3958,11 @@ export class SearchOrchestrator {
         return this.simpleSearchPlan(query) !== null;
     }
 
-    // True when search() needs no embedding model: filter-only browse OR simple
-    // search. Modal and CLI entry points gate model loading on this.
+    // True when search() needs no embedding model: filter-only browse, simple
+    // search, or any query while semantic search is OFF. Modal and CLI entry points gate model loading on this.
     isModelFreeQuery(query: string): boolean {
         if (!query.trim()) return false;
+        if (!mayUseModel(this.settings)) return true;
         const filterCtx = this.buildFilterContext();
         const parsed = parseQuery(query, filterCtx);
         if (parsed.cleanedQuery === '') return true;
@@ -4079,7 +4144,8 @@ export class SearchOrchestrator {
     async isNoteIndexed(notePath: string): Promise<boolean> {
         const frame = await this.ensureFrame();
         if (!frame) return false;
-        return sourceRowsOf(frame.orderedChunks, frame.validRows, notePath).length > 0;
+        const rows = sourceRowsOf(frame.orderedChunks, frame.validRows, notePath);
+        return (await this.frameRowVectors(frame, rows)).some(v => v !== null);
     }
 
     // Notes most similar to `notePath`, best first, one result per note (its best-
@@ -4598,6 +4664,9 @@ export class SearchOrchestrator {
         // per-query listAllChunks read (2026-06-03: ~55% of warm latency).
         // Orphans (binary row without chunk sibling) are dropped inside
         // ensureFrame; they're not retrievable anyway since the UI needs text.
+        // An index loaded while the model was in use may lack notes that only their vectors
+        // found. Dropped with the frame: a refit over a patched frame would index dead rows.
+        if (!mayUseModel(this.settings) && this.bm25MayMissNotes) this.invalidateBm25Cache();
         const idbStart = performance.now();
         const frameWasCached = !!(this.frameCache && this.frameCache.generation === this.coord.generation);
         const frame = await this.ensureFrame();
@@ -4668,10 +4737,12 @@ export class SearchOrchestrator {
         // keeps the raw cleanedQuery: seekerTokenize fragments that same syntax
         // symmetrically on both index and query side, so the lexical channel
         // needs no parallel cleaning pass.)
+        // null = semantic search is OFF: the text match alone finds and ranks.
         const qStart = performance.now();
-        const embedded = await this.embedder.embed(this.activeSpec().queryPrefix + cleanDenseText(cleanedQuery));
-        const queryVec = embedded.vector;
-        const iframeEmbedMs = embedded.iframeLatencyMs;
+        const embedded = mayUseModel(this.settings)
+            ? await this.embedder.embed(this.activeSpec().queryPrefix + cleanDenseText(cleanedQuery)) : null;
+        const queryVec = embedded?.vector ?? null;
+        const iframeEmbedMs = embedded?.iframeLatencyMs ?? 0;
         const queryEmbedMs = performance.now() - qStart;
 
         // Vector sanity: a NaN/Inf query embedding (WASM numeric fault, torn
@@ -4680,7 +4751,7 @@ export class SearchOrchestrator {
         // silent ranking corruption rather than an error. Every dense score
         // derives from this one vector, so this single gate closes the class;
         // embed() declines to cache a non-finite vector, so a retry re-embeds.
-        if (!queryVec.every(Number.isFinite)) {
+        if (queryVec && !queryVec.every(Number.isFinite)) {
             await this.logger.appendError(
                 'searchQueryVectorNonFinite',
                 new Error(`Query embedding contains non-finite values (dim ${queryVec.length}) — corrupt embedder output; retry the search.`),
@@ -4694,7 +4765,7 @@ export class SearchOrchestrator {
         // last reindex wrote. If the live model now emits a different dim, the
         // asymmetric scorer will throw — surface the actionable error instead
         // of letting it crash the search.
-        if (bytesPerVec !== ((queryVec.length + 7) >> 3)) {
+        if (queryVec && bytesPerVec !== ((queryVec.length + 7) >> 3)) {
             await this.logger.appendError(
                 'searchDimMismatch',
                 new Error(
@@ -4718,10 +4789,10 @@ export class SearchOrchestrator {
         // binaryCandidatesAsync resolves to the IDENTICAL indices the synchronous
         // path would (the shared binaryCandidates), via the worker or its fallback.
         const binaryStart = performance.now();
-        const binaryPromise = binaryCandidatesAsync(
+        const binaryPromise = queryVec ? binaryCandidatesAsync(
             this.binaryWorker, frameGen, queryVec, activePacked,
             orderedChunks.length, bytesPerVec, caps.binary, mask ?? null,
-        );
+        ) : [];
 
         // ---- S1b: BM25 candidate-gen (cached) ---------------------------
         // BM25 fits over orderedChunks (parallel to the binary array — same
@@ -4780,7 +4851,8 @@ export class SearchOrchestrator {
                 synonyms: { map: this.synonymCache.mates, weight: SYNONYM_WEIGHT },
             }),
         });
-        const bm25TopIdx = topNIndices(bm25Scores, caps.bm25, mask);
+        const bm25Pool = topNIndices(bm25Scores, caps.bm25, mask);
+        const bm25TopIdx = queryVec ? bm25Pool : bm25Pool.filter(i => bm25Scores[i] > 0);
         const bm25Ms = performance.now() - bm25Start;
 
         // ---- S1c: recency candidate-gen ---------------------------------
@@ -4790,7 +4862,8 @@ export class SearchOrchestrator {
         // that may not surface via
         // dense/BM25; recency *blending* in the rerank still does the heavy
         // lifting via recency_weight (see ranker.ts DEFAULT_RANKING_CONFIG).
-        const recencyTopIdx = this.topByRecency(orderedChunks, caps.recency, mask);
+        // Without vectors a recent note that has none of the words is no match.
+        const recencyTopIdx = queryVec ? this.topByRecency(orderedChunks, caps.recency, mask) : [];
 
         // Await the (possibly off-thread) binary candidates now that the main
         // thread has finished BM25 + recency. binaryMs spans the dispatch→await
@@ -4824,14 +4897,14 @@ export class SearchOrchestrator {
         // per-id null handling. Either way fp32Maybe[i] is the vector for
         // candidateIndices[i], so the align loop below is unchanged.
         const fetchStart = performance.now();
-        const fp32Maybe = await this.frameRowVectors(frame, candidateIndices);
+        const fp32Maybe = queryVec ? await this.frameRowVectors(frame, candidateIndices) : [];
         const selectFetchMs = performance.now() - fetchStart;
 
         // See alignCandidate: a missing/mismatched fp32 row degrades to the
         // lexical-only floor instead of dropping the candidate. The zero vector's
         // cosine is discarded — rank() floors denseScores for any lexicalOnly
         // chunk to the real-candidate min before it's used.
-        const zeroFp32 = new Float32Array(queryVec.length);
+        const zeroFp32 = new Float32Array(queryVec?.length ?? 0);
         const alignStart = performance.now();
         const candidateChunks: ChunkMeta[] = [];
         const candidateFp32: Float32Array[] = [];
@@ -4839,7 +4912,7 @@ export class SearchOrchestrator {
         const applyCoverage = this.settings.bm25Coverage;
         for (let i = 0; i < candidateIndices.length; i++) {
             const idx = candidateIndices[i];
-            const aligned = alignCandidate(orderedChunks[idx], fp32Maybe[i], queryVec.length);
+            const aligned = alignCandidate(orderedChunks[idx], fp32Maybe[i], queryVec?.length ?? 0);
             if (!aligned) continue;
             candidateChunks.push(aligned.chunk);
             candidateFp32.push(aligned.missingFp32 ? zeroFp32 : (fp32Maybe[i] as Float32Array));
@@ -4855,7 +4928,7 @@ export class SearchOrchestrator {
 
         // ---- S2 score: exact cosine over the candidate set --------------
         const cosineStart = performance.now();
-        const denseScoresCand = cosineScores(queryVec, candidateFp32);
+        const denseScoresCand = queryVec ? cosineScores(queryVec, candidateFp32) : new Float64Array(candidateChunks.length);
         const cosineMs = performance.now() - cosineStart;
 
         // ---- S2 fuse + rank ---------------------------------------------
@@ -4865,7 +4938,7 @@ export class SearchOrchestrator {
         // else (min-max norm, recency decay, hybrid alpha) is the v0 pipeline.
         const rankConfig = {
             ...DEFAULT_RANKING_CONFIG,
-            alpha: this.settings.denseWeight,
+            alpha: queryVec ? this.settings.denseWeight : 0,
             titleBoost: this.settings.navTitleBoost,
             // Recency (2026-06-19): ε weight, half-life, AND the definition of
             // "recent" are all settings-driven now — read fresh from this.settings
@@ -4916,7 +4989,9 @@ export class SearchOrchestrator {
         // is the ONLY place the calibration is consumed; it never touched ranking
         // above — rankedPool was already final. Independent of hydrateBodies (it
         // reads denseRaw, a ranking signal, not the body).
-        const bgStats = await this.getDenseBgStats();
+        // 0 is the middle of the normalized scale: say "no meaning match", not "half a match".
+        if (!queryVec) for (const r of results) r.ranking_signals.dense = 0;
+        const bgStats = queryVec ? await this.getDenseBgStats() : null;
         if (bgStats) {
             for (const r of results) {
                 r.ranking_signals.confidence = calibratedConfidence(
@@ -5284,6 +5359,7 @@ export class SearchOrchestrator {
                 const built = await new MultiFieldBM25().fitAsync(orderedChunks, bodies,
                     { searchableProperties: propsEnabled, headingsField: headingsEnabled }, cheapYield);
                 this.bm25Cache = built;
+                this.bm25MayMissNotes = false;
                 this.stampBm25Cache(orderedChunks.length);
             } finally {
                 this.taskCtx?.pop('bm25-warm');
@@ -5318,10 +5394,15 @@ export class SearchOrchestrator {
             if (!meta.lastIndexedAt) return;   // only trust a COMPLETED index
             const live = buildBm25Stamp(meta, orderedChunks.length, this.settings);
             if (!bm25StampMatches(blob.stamp, live)) return;
+            // Without vectors a note this blob misses is not found at all, so only one saved
+            // after the last index change will do.
+            const current = bm25StampIsCurrent(blob.stamp, live);
+            if (!mayUseModel(this.settings) && !current) return;
             this.bm25Cache = new MultiFieldBM25().fromJSON(blob.json, orderedChunks, {
                 searchableProperties: this.settings.searchableProperties,
                 headingsField: this.settings.headingsField || this.settings.boostedBm25,
             });
+            this.bm25MayMissNotes = !current;
             this.stampBm25Cache(orderedChunks.length);
         } catch (e) {
             // Corrupt blob / loadJSON throw → leave cache cold, ensureBm25 refits.
@@ -5361,7 +5442,7 @@ export class SearchOrchestrator {
     // cold start; still fast, still no refit. Caching it locally is a deferred perf
     // follow-up that needs hydrate to stamp lastIndexedAt+modelId.)
     private async tryLoadCrossDeviceBm25(orderedChunks: ChunkMeta[]): Promise<void> {
-        if (!this.coord.sidecarOn() || !gzipAvailable()) return;
+        if (!this.canReadSidecar() || !gzipAvailable()) return;
         if (orderedChunks.length === 0) return;   // need a populated frame to map postings onto
         const dir = this.coord.dir;
         if (!dir) return;
@@ -5379,6 +5460,7 @@ export class SearchOrchestrator {
         });
         // No producer yielded a loadable, compatible blob → cache stays cold → ensureBm25 refits.
         if (adopted === null) return;
+        this.bm25MayMissNotes = true;   // another device's notes, never exactly ours
         this.stampBm25Cache(orderedChunks.length);
         // Adopt locally (no-op on a hydrate-only device; see method comment).
         void this.persistBm25(orderedChunks);
@@ -5395,7 +5477,7 @@ export class SearchOrchestrator {
             const meta = await this.store.getMeta();
             if (!meta.lastIndexedAt) return;
             const stamp = buildBm25Stamp(meta, orderedChunks.length, this.settings);
-            await this.store.putBm25(this.bm25Cache.toJSON(), stamp);
+            await this.store.putBm25(this.bm25Cache.toJSON(), { ...stamp, complete: !this.bm25MayMissNotes });
         } catch (e) {
             console.warn('[seeker] BM25 persist failed (cold start will refit)', e);
         }
@@ -5637,8 +5719,8 @@ export class SearchOrchestrator {
     private async frameRowVectors(frame: ResidentFrame, rows: readonly number[]): Promise<Array<Float32Array | null>> {
         const { residentInt8, residentScales, embDim } = frame;
         if (residentInt8 && residentScales) {
-            return rows.map(idx =>
-                dequantizeInt8(residentInt8.subarray(idx * embDim, (idx + 1) * embDim), residentScales[idx]));
+            return rows.map(idx => isMissingVector({ s: residentScales[idx] }) ? null
+                : dequantizeInt8(residentInt8.subarray(idx * embDim, (idx + 1) * embDim), residentScales[idx]));
         }
         return this.store.getEmbeddingsByIds(rows.map(i => frame.orderedIds[i]));
     }
@@ -5722,6 +5804,9 @@ export class SearchOrchestrator {
     private bm25CacheChunkCount = -1;
     private bm25CacheProps = false;    // searchableProperties the cache was fit with
     private bm25CacheHeadings = false; // headingsField the cache was fit with
+    // The cache was loaded from a saved index that lacks notes indexed after it was saved.
+    // Deltas patch only their own notes, so it stays true until the next refit.
+    private bm25MayMissNotes = false;
 
     // Alias-dictionary synonym map (synonyms.ts). Built lazily alongside the
     // BM25 cache (same dataGeneration lifecycle — it reads the same chunk set
@@ -5751,6 +5836,7 @@ export class SearchOrchestrator {
     // same trigger (the underlying chunk set changed).
     invalidateBm25Cache(): void {
         this.bm25Cache = null;
+        this.bm25MayMissNotes = false;
         this.bm25CacheGeneration = -1;
         this.bm25CacheChunkCount = -1;
         this.synonymCache = null;
@@ -6203,6 +6289,8 @@ export interface Bm25PersistStamp {
     chunkCount: number;
     props: boolean;
     headings: boolean;
+    // The saved index had every note of its time. Absent (older builds): not known.
+    complete?: boolean;
 }
 
 export function buildBm25Stamp(meta: MetaConfig, chunkCount: number, settings: SeekerSettings): Bm25PersistStamp {
@@ -6240,6 +6328,12 @@ export function bm25StampMatches(stored: unknown, live: Bm25PersistStamp): boole
         && s.embeddingDim === live.embeddingDim
         && s.props === live.props
         && s.headings === live.headings;
+}
+
+// True when the blob had every note, and nothing was indexed or removed since it was saved.
+export function bm25StampIsCurrent(stored: unknown, live: Bm25PersistStamp): boolean {
+    const s = stored as Partial<Bm25PersistStamp> | null;
+    return s?.complete === true && s.lastIndexedAt === live.lastIndexedAt && s.chunkCount === live.chunkCount;
 }
 
 // Minimum share of a cross-device BM25 artifact's docs that must be live in this

@@ -34,6 +34,7 @@
 // covers the writers the write lock does not exclude (see the read-back below).
 // Model-free and bounded per batch, so it is safe on mobile.
 
+import { isMissingVector } from './quant';
 import type { DataAdapter } from 'obsidian';
 import type { IndexIdentity } from './identity';
 import { identityFromMeta, identityMatches } from './identity';
@@ -162,7 +163,7 @@ async function rewriteUnder(input: LegacySidecarMigrationInput, wanted: Readonly
         const records: Array<{ id: string; tiers: TierBytes; mtime: number }> = [];
         for (let j = 0; j < batch.length; j++) {
             const t = tiers[j];
-            if (!t) return null;
+            if (!t || isMissingVector(t.q)) return null;
             records.push({ id: batch[j], tiers: { q: t.q.q, s: t.q.s, sign: t.sign }, mtime: wanted.get(batch[j])! });
         }
         await bulkAppend(adapter, indexDir, producerId, records, identity.dim);

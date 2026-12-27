@@ -9,6 +9,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 ## Features
 
 - **Hybrid search** — semantic + keyword ranking, tuned and evaluated for relevance on vaults of tens of thousands of notes.
+- **Semantic search on or off** — a switch in the search box. Off means text search only, and the embedding model is never loaded. See [below](#semantic-search-on-or-off).
 - **Results board** (desktop) — your results as colored tiles beside the list: green for notes you opened or changed just now, blue for older ones (you can change the colors), with shapes for their tags. See [below](#results-board).
 - **Similar notes** panel — the notes most like the one you are reading, as a map plus a ranked list. See [below](#similar-notes).
 - **Inline filters** with autosuggestions — narrow by tag, folder, property, date or folder note right in the search box. No syntax to learn: click the search icon to pick a filter from a menu. See [below](#filters).
@@ -114,12 +115,26 @@ Run **Open similar notes** to open a side panel that follows the note you are re
 - **Two ways to compare** (tuning icon): **Best matching section** (default) finds notes that share a strong section with yours; **Whole note average** compares the notes as a whole.
 - **Map only** — drag the line between the map and the list to resize them; drag it to the bottom (or untick **Show note list** under the tuning icon) to hide the list. Double-click the line to reset.
 - It only does work while the panel is visible.
+- It needs [semantic search](#semantic-search-on-or-off) to be on. When it is off, the panel says so.
 
 ### Before you type
 
 With an empty search box, Seeker lists your recent searches and, below them, the files you visited last. Files modified last fill the rest of the list. The note you are in is left out. The first file is selected, so `Enter` opens it. Until the vault is indexed, the window shows how to index it instead.
 
 For the visits, Seeker uses the [Visit History](https://community.obsidian.md/plugins/visit-history) plugin when it is installed and enabled. It counts visits by everyone who uses the vault, on all devices. Without it, Seeker uses its own record of the files you opened, and a small info icon in the search box explains how to get the plugin. Seeker waits at most one second for the plugin; when it answers later, the same icon says that visits can be missing from the list. The same visits decide what `opened-after:` finds, and the order when you type only filters (`#project`, `parsing/`, `after:7d`).
+
+## Semantic search on or off
+
+The **Semantic** switch at the end of the search box turns meaning-based search on or off (keyboard: `Ctrl+S`, or `Cmd+S` on Mac, while the search window is open). The current search runs again at once, and Seeker remembers your choice. The same switch is under **Settings → Model & performance**. It is on by default.
+
+While it is off:
+
+- Seeker never loads the embedding model, so it needs no memory for it and no download.
+- Only notes that contain your words are listed, ranked by text match, title and recency. Filters, direct matches and file names work as before.
+- New and changed notes are indexed for text, so you find them at once.
+- [Similar notes](#similar-notes) are not available.
+
+When you turn it on again, Seeker embeds the notes that changed in the meantime in the background.
 
 ## Fast searches (no model)
 
@@ -130,7 +145,7 @@ Seeker uses its embedding model only when your words need it. These searches ski
 | Only filters and tags, in any mix | `#project`, `path:"Work/*"`, `created-after:2026-11-26 #project work/`, `filter:budget` | The matching notes, last visited first, then last modified (see [Before you type](#before-you-type)) |
 | Only an id, with **Simple search** turned on | `tid_724_e` | Exact matches, then mentions (see [Direct matches and simple search](#direct-matches-and-simple-search)) |
 
-Anything else uses the model. With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.
+Anything else uses the model, unless [semantic search is off](#semantic-search-on-or-off). With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.
 
 These filter searches appear as you type, even while Seeker is indexing; notes still being indexed join the list when that is done. A search that excludes or requires a word (`-draft`, `f:budget`) takes a moment longer, because Seeker has to read the note text.
 
