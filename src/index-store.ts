@@ -1084,22 +1084,12 @@ export class IndexStore {
     // and `-term` negation, which key bodies by chunk_id rather than position.
     // The bodies are transient at the call site (folded into the inverted index
     // / a token scan, not retained), so a full-corpus fetch here is acceptable on
-    // the rare refit path; query-time text scans read in batches (and on desktop
-    // keep what they read: chunk-texts.ts).
+    // the rare refit path; query-time text scans read in batches.
     async getBodiesMap(ids: string[]): Promise<Map<string, string>> {
         if (ids.length === 0) return new Map();
         const db = this.requireDb();
         const tx = db.transaction(STORE_CHUNK_BODY, 'readonly');
         return await collectByKeyJump(tx.objectStore(STORE_CHUNK_BODY), ids, v => v as string);
-    }
-
-    // Every chunk's body. Per body ~4x faster than getBodiesMap, which seeks key by key.
-    async listAllBodies(): Promise<Map<string, string>> {
-        const db = this.requireDb();
-        const store = db.transaction(STORE_CHUNK_BODY, 'readonly').objectStore(STORE_CHUNK_BODY);
-        // Same transaction, so both arrays are in the same key order.
-        const [ids, bodies] = await Promise.all([awaitRequest(store.getAllKeys()), awaitRequest(store.getAll())]);
-        return new Map(ids.map((id, i) => [String(id), bodies[i] as string]));
     }
 
     // Carry-over read (F13): for a set of chunk_ids, pull each chunk's text plus
