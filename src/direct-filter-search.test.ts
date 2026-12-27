@@ -139,7 +139,7 @@ describe('GIVEN a model that is not loaded', () => {
             expect([ensureLoaded.mock.calls.length, statuses]).toEqual([0, [UNFINISHED_FILTER_STATUS.date]]);
         });
 
-    it.each(['filter:', '#project f:', 'filter:"two wor', 'path:"My Fo', 'tag:', '[status:dr'])(
+    it.each(['filter:', '#project f:', 'filter:"two wor', 'path:"My Fo', 'tag:', '[status:dr', 'fm:', 'fm:status:', 'fm:status:!'])(
         'WHEN the filter "%s" is not finished THEN the model is not loaded', async query => {
             const { modal, ensureLoaded, statuses } = openModal();
             void modal.runSearch(query);

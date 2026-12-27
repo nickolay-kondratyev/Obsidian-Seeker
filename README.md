@@ -136,7 +136,7 @@ These filter searches appear as you type, even while Seeker is indexing; notes s
 
 ## Filters
 
-Type these in the search box alongside your words. Autosuggestions help you complete them. While the last filter is not finished (`filter:`, `path:"My Fo`), the search window asks you to finish it and does not search. A search made only of filters and tags lists the matching notes [without the embedding model](#fast-searches-no-model).
+Type these in the search box alongside your words. Autosuggestions help you complete them. While the last filter is not finished (`filter:`, `fm:status:`, `path:"My Fo`), the search window asks you to finish it and does not search. A search made only of filters and tags lists the matching notes [without the embedding model](#fast-searches-no-model).
 
 Or click (tap on mobile) the search icon at the left of the search box: it opens a menu of these filters. Pick one, then pick a value (a tag, a folder, a date…) and the filter is added next to what you already typed. Each row also shows the syntax, so you can type it directly next time.
 
@@ -146,6 +146,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Folder word | `parsing/`, `projects/parsing/` | Only notes under that folder. See [Folder shortcuts and aliases](#folder-shortcuts-and-aliases). |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |
+| Property starts with | `fm:status:open`, `frontmatter:status:!closed` | `fm:` is short for `frontmatter:`. The property starts with the value: `open` also finds `open_p1`, and in a list one item is enough. `!` leaves those notes out: `!closed` hides `closed` and `closed_dropped`, and keeps notes without that property. Capitals don't matter. Quote a value with spaces: `fm:status:"in progress"`. Several filters: a note must pass all. `fm:tags:` also counts tags in the note text. Once committed (Space or Enter), it shows as a `frontmatter:` pill; a typed quoted value with spaces stays as text and filters the same. |
 | Number property | `[rating>3]` | Numeric comparison on a number property |
 | Date | `after:2026-01-01`, `before:2026-06`, `after:7d` | By the note's date (file modified time, or the date property picked under **Recency bonus** in settings). Spans count back from today: `7d` days, `2w` weeks, `3m` months, `1y` years — `after:7d` is the last 7 days. The menu also offers last 7 / 30 / 90 days. |
 | Created | `created-after:2026-11-01`, `created-after:7d` | Notes created on or after the date — same dates and spans as `after:`, and `0d` is today. Uses the note's `created` property; without one, the date property picked under **Recency bonus** in settings; without either, the file's creation time on this device, which can be the day sync delivered the file. The file's modified time never counts. |

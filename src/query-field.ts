@@ -32,10 +32,11 @@ import { Platform, setIcon, setTooltip } from 'obsidian';
 import { searchAliasExpansion, type SearchAlias } from './search-alias';
 import type { SuggestEngine } from './suggest';
 import { parseDateMs } from './fusion';
-import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, phraseForMatch, resolveRelativeDate, WORD_FILTER_ALIAS_SRC, type RelativeDateSpan } from './query-parser';
+import { FILE_TYPE_FILTER_EXTENSIONS, FRONTMATTER_FILTER_SRC, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseQuery, parseRelativeDateSpan, phraseForMatch, resolveRelativeDate, WORD_FILTER_ALIAS_SRC, type RelativeDateSpan } from './query-parser';
 import { folderShorthandPath } from './folder-filter';
+import { TAG_CH } from './tag-grammar';
 
-export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'created-after' | 'opened-after' | 'is' | 'filter' | 'prop';
+export type PillOp = 'tag' | 'path' | 'folder' | 'after' | 'before' | 'created-after' | 'opened-after' | 'is' | 'filter' | 'frontmatter' | 'prop';
 
 export interface PillToken {
     op: PillOp;
@@ -65,9 +66,16 @@ const OPS: Array<{ key: PillOp; hint: string }> = [
     { key: 'opened-after', hint: 'opened on/after a date · 7d = last 7 days' },
     { key: 'is', hint: 'filter by note kind · folder notes' },
     { key: 'filter', hint: 'only notes containing the word · short: f:' },
+    { key: 'frontmatter', hint: 'frontmatter:status:open · !open = not open · short: fm:' },
 ];
 const TOK_RE = /^(tag|path|created-after|opened-after|after|before|is|filter):(.*)$/i;
 const WORD_FILTER_ALIAS_RE = new RegExp(`^${WORD_FILTER_ALIAS_SRC}(.+)$`);
+// The pill of `fm:key:value` holds `key:value` (`status:!closed`).
+const FRONTMATTER_FILTER_RE = new RegExp(`^${FRONTMATTER_FILTER_SRC}(.+)$`);
+// The property name of a `frontmatter:` / `fm:` token while it is being typed.
+const FRONTMATTER_KEY_RE = new RegExp(`^${FRONTMATTER_FILTER_SRC}([^:]*)$`);
+// The property names `fm:key:value` binds: no spaces, no punctuation such as `.`.
+const FRONTMATTER_BINDABLE_KEY_RE = new RegExp(`^${TAG_CH}+:$`, 'u');
 
 // A just-typed `filter:` / `f:` right before the caret: it becomes an empty pill.
 const WORD_FILTER_START_RE = /(^|\s)(?:filter|f):$/i;
@@ -202,6 +210,7 @@ export function filterMenuRows(dateFieldLabel: string): FilterMenuRow[] {
         { kind: 'starter', label: 'Contains word', syntax: 'filter:', starter: 'filter:' },
         // `[` alone summons the property-key menu; picking a key moves on to its values.
         { kind: 'starter', label: 'Property', syntax: '[key:value]', starter: '[' },
+        { kind: 'starter', label: 'Property starts with', syntax: 'frontmatter:key:value', starter: 'frontmatter:' },
         { kind: 'starter', label: 'Created on/after', syntax: 'created-after:', starter: 'created-after:' },
         ...(fieldIsCreated ? [] : [{ kind: 'starter' as const, label: `${field} on/after`, syntax: 'after:', starter: 'after:' }]),
         { kind: 'starter', label: `${field} on/before`, syntax: 'before:', starter: 'before:' },
@@ -338,6 +347,8 @@ export function serializePill(t: PillToken): string {
             const words = wordFilterText(t.value);
             return /\s/.test(words) ? `filter:"${words}"` : `filter:${words}`;
         }
+        case 'frontmatter':
+            return `frontmatter:${t.value}`;
         case 'prop':
             // Round-trips any `[key:value]` parseQuery accepts: a plain
             // substring match, a `"quoted"` exact value, or a numeric
@@ -351,6 +362,7 @@ export function serializePill(t: PillToken): string {
 // Unifies the committable surface forms so the keyboard handlers stay
 // identical across them:
 //   tag:/path:/after:/before:/created-after:/opened-after:/is:value  → that op (TOK_RE)
+//   frontmatter:key:value / fm:key:value  → a frontmatter pill (shown in the long form)
 //   folder shorthand (`parsing/`)   → a folder pill (raw token; normalized on commit)
 //   #tag                            → a tag pill (sans sigil)
 //   [key:value]  (closed bracket)   → a prop pill (split on first colon)
@@ -361,6 +373,8 @@ export function pendingCommit(last: string): { op: PillOp; value: string; key?: 
     if (tm && tm[2]) return { op: tm[1].toLowerCase() as PillOp, value: tm[2] };
     const word = last.match(WORD_FILTER_ALIAS_RE);
     if (word) return { op: 'filter', value: word[1] };
+    const frontmatter = last.match(FRONTMATTER_FILTER_RE);
+    if (frontmatter) return { op: 'frontmatter', value: frontmatter[1] };
     // Folder shorthand is checked before `#tag` because query-parser's folder
     // alternative also precedes `#`, so `#cth/` is a folder filter, not a tag.
     if (folderShorthandPath(last) !== null) return { op: 'folder', value: last };
@@ -401,6 +415,11 @@ export function pillValueFor(op: PillOp, value: string, nowMs: number): string |
         if (/^"[^"]*$/.test(value)) return null;
         const words = wordFilterText(value);
         return phraseForMatch(words) === '' ? null : words;
+    }
+    // The parser decides what binds, so a pill never shows a filter that filters nothing.
+    if (op === 'frontmatter') {
+        const { cleanedQuery, filters } = parseQuery(serializePill({ op, value }));
+        return cleanedQuery === '' && filters?.frontmatterPrefixes ? value : null;
     }
     if (op === 'path') {
         // Quoted forms (`path:"My Folder/*"`) strip the syntax quotes so the pill
@@ -690,6 +709,21 @@ export function deriveSuggestions(text: string, ctx: DeriveContext): Derived {
             ghost: list[0]?.ghost ?? '',
             sugg: { open: items.length > 0, kind: 'value', items, active: 0 },
         };
+    }
+
+    // Property name of `frontmatter:` / `fm:`; accepting writes the long form. WHY-NOT
+    // offer values: the start of a value is a complete filter, and Enter must keep it.
+    const frontmatterKey = last.match(FRONTMATTER_KEY_RE);
+    if (frontmatterKey) {
+        const head = text.slice(0, text.length - last.length);
+        // Filtered before the cap, so unbindable names do not crowd out the others.
+        const keys = ctx.suggester.listSuggestions(`[${frontmatterKey[1]}`, Infinity)
+            .filter(s => s.kind === 'fieldkey' && FRONTMATTER_BINDABLE_KEY_RE.test(s.value))
+            .slice(0, 8);
+        const items: MenuItem[] = keys.map(s => ({
+            type: 'text', accept: `${head}frontmatter:${s.value}`, label: s.value, hint: `${s.count} notes`,
+        }));
+        return { ghost: keys[0]?.ghost ?? '', sugg: { open: items.length > 0, kind: 'value', items, active: 0 } };
     }
 
     // Bare `#tag` stage: mirror `tag:` completion (same dictionary, same

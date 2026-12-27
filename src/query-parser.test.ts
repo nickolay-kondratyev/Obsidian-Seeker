@@ -70,6 +70,7 @@ function filters(over: Partial<QueryFilters>): QueryFilters {
         numericTypeMismatch: null,
         exclude: null,
         requiredPhrases: null,
+        frontmatterPrefixes: null,
         ...over,
     };
 }
@@ -1586,4 +1587,21 @@ describe('matchesFilters / file-type filter', () => {
     it('md and canvas together keep both', () => {
         expect([at(['md', 'canvas'], 'a.md'), at(['md', 'canvas'], 'b.canvas')]).toEqual([true, true]);
     });
+});
+
+describe('parseQuery — frontmatter:key:value', () => {
+    it.each([
+        ['fm:status:open', { key: 'status', prefix: 'open', negated: false }],
+        ['frontmatter:status:!closed', { key: 'status', prefix: 'closed', negated: true }],
+        ['fm:cmd:"rm -rf"', { key: 'cmd', prefix: 'rm -rf', negated: false }],
+        ['fm:url:https://a.b/', { key: 'url', prefix: 'https://a.b/', negated: false }],
+    ])('GIVEN %s beside words THEN it binds and leaves the words', (token, filter) => {
+        const { cleanedQuery, filters } = parseQuery(`plan ${token} notes`);
+        expect([cleanedQuery, filters!.frontmatterPrefixes, filters!.exclude]).toEqual(['plan notes', [filter], null]);
+    });
+
+    it.each(['fm:', 'fm:status', 'fm:status:', 'fm:status:!', 'fm:status:"in', 'fm:status:[[', 'xfm:status:open'])(
+        'GIVEN %s THEN it stays text', raw => {
+            expect(parseQuery(raw)).toEqual({ cleanedQuery: raw, filters: null });
+        });
 });

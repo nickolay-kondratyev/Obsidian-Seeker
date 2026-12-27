@@ -16,6 +16,9 @@
 //   [key:value]                    -> frontmatter match, Obsidian-style:
 //                                     substring + case-insensitive + wikilink-aware
 //   [key:"value"]                  -> frontmatter whole-value exact match (quoted)
+//   frontmatter:key:value          -> frontmatterPrefixes: the property starts with the
+//     | fm:key:value                  value, case-insensitive; `!value` = it does not, or
+//     | fm:key:!"two words"           is missing. Lists: any item. Several = AND.
 //   [key>n] [key<n] [key=n]        -> numeric comparison (colon optional), but ONLY
 //                                     when `key` is a Number-typed property (ctx);
 //                                     value-inclusive. Operator on a non-Number key
@@ -73,9 +76,9 @@
 // (`-#tag`, `-"phrase"`, `-(a b)`, `-path:`), `file:`, phrase "…", boolean OR /
 // grouping, `match-case:`, line/block/section/task, `/regex/`.
 
-import type { ChunkMeta, QueryFilters, FilterContext, RecencyKeyChoice } from './types';
+import type { ChunkMeta, QueryFilters, FilterContext, FrontmatterPrefixFilter, RecencyKeyChoice } from './types';
 import { parseDateMs } from './fusion';
-import { toBindForm } from './prop-normalize';
+import { toBindForm, toDisplayForm } from './prop-normalize';
 import { compileFolderSegments, isNoteUnderFolderSegments, expandFolderTerms, FOLDER_SHORTHAND_SRC } from './folder-filter';
 
 // Shared query-side tokenizer for `-term` negation (see tokenizeForMatch
@@ -151,6 +154,10 @@ import { TAG_CH, TAG_RUN } from './tag-grammar';
 // which the file-name match reads. A capital F is accepted because phones capitalize
 // the first letter.
 export const WORD_FILTER_ALIAS_SRC = '[Ff]:(?![\\\\/])';
+// `frontmatter:` and its short form.
+export const FRONTMATTER_FILTER_SRC = '(?:[Ff]rontmatter|[Ff]m):';
+// An unclosed quote or a lone `!` is not a value.
+const FRONTMATTER_VALUE_SRC = '"[^"]+"|[^\\s!"]\\S*';
 const INLINE_FILTER_RE = new RegExp(
     `\\[(?<ckey>${TAG_CH}+)\\s*(?::\\s*)?(?<cop>[<>=])\\s*(?<cval>[^\\]]+?)\\s*\\]` +
     `|\\[(?<skey>${TAG_CH}+)\\s*:\\s*(?<sval>[^\\]]+?)\\s*\\]` +
@@ -161,6 +168,7 @@ const INLINE_FILTER_RE = new RegExp(
     `|after:(?<dafter>"[^"]+"|\\S+)` +
     `|before:(?<dbefore>"[^"]+"|\\S+)` +
     `|is:(?<isval>\\S+)` +
+    `|${FRONTMATTER_FILTER_SRC}(?<fmkey>${TAG_CH}+):(?<fmneg>!?)(?<fmval>${FRONTMATTER_VALUE_SRC})` +
     `|(?:[Ff]ilter:|${WORD_FILTER_ALIAS_SRC})(?<word>"[^"]+"|\\S+)` +
     `|\\.(?<ftype>[\\p{L}\\p{N}]+)(?=\\s|$)` +
     `|(?<folder>(?!-)${FOLDER_SHORTHAND_SRC})(?=\\s|$)` +
@@ -362,9 +370,14 @@ const DEFAULT_DATE_FIELD = { key: 'created' as RecencyKeyChoice, createdProp: 'c
 // parse time on iOS WKWebView before 16.4 and would take the whole module down.
 // `(?:^|\s)` consumes one leading whitespace, which the callback replaces with a
 // single space anyway, so behaviour is identical and the term stays group 1.
-// The first alternative steps over a quoted word filter, so the dash in `f:"rm -rf"`
-// stays part of its value (group 1 is then undefined).
-const NEGATION_RE = /(?:^|\s)(?:[Ff]ilter|[Ff]):"[^"]+"|(?:^|\s)-(\S+)/g;
+// The first alternatives step over a quoted word or frontmatter filter, so the dash in
+// `f:"rm -rf"` stays part of its value (group 1 is then undefined).
+const NEGATION_RE = new RegExp(
+    `(?:^|\\s)(?:[Ff]ilter|[Ff]):"[^"]+"` +
+    `|(?:^|\\s)${FRONTMATTER_FILTER_SRC}${TAG_CH}+:!?"[^"]+"` +
+    `|(?:^|\\s)-(\\S+)`,
+    'gu',
+);
 
 // Negation tokenization routes through the SAME shared pipeline BM25 query
 // terms use (seekerTokenize, default derived:true, then processQueryTerm — see
@@ -437,6 +450,9 @@ interface ParsedGroups {
     cafter?: string;  // created-after:DATE
     isval?: string;   // is:VALUE
     word?: string;    // filter:WORD / f:WORD
+    fmkey?: string;   // frontmatter:KEY:VALUE / fm:KEY:!VALUE
+    fmneg?: string;
+    fmval?: string;
     ftype?: string;   // .md / .canvas (standalone word)
     folder?: string;  // standalone word ending in `/` (folder shorthand)
     thash?: string;
@@ -455,6 +471,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const includePaths: string[] = [];
     const exclude: string[] = [];
     const requiredPhrases: string[] = [];
+    const frontmatterPrefixes: FrontmatterPrefixFilter[] = [];
     const numeric: Array<{ key: string; op: '<' | '>' | '='; value: number }> = [];
     const numericMismatch: string[] = [];
     let dateAfter: string | null = null;
@@ -489,7 +506,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     // was extracted, so the no-op early-return below must not resurrect the raw.
     let droppedDeferredNegation = false;
     const afterNegation = raw.replace(NEGATION_RE, (match: string, term: string | undefined): string => {
-        if (term === undefined) return match; // a quoted word filter, read below
+        if (term === undefined) return match; // a quoted filter value, read below
         // Negated operator/phrase forms (`-#tag`, `-[k:v]`, `-path:…`, anything
         // with `:`) are deferred. DROP them rather than leaving them as text —
         // otherwise the inline-filter regex below would re-parse the bare
@@ -507,7 +524,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     const stripped = afterNegation.replace(INLINE_FILTER_RE, (...args: unknown[]): string => {
         // With named groups, the final replace() argument is the groups object.
         const groups = args[args.length - 1] as ParsedGroups;
-        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, cafter, isval, word, ftype, folder, thash } = groups;
+        const { ckey, cop, cval, skey, sval, texp, ipath, dafter, dbefore, oafter, cafter, isval, word, fmkey, fmneg, fmval, ftype, folder, thash } = groups;
 
         // Comparison `[key>n]` — operator present, colon optional. Routes by the
         // key's DECLARED type (key case preserved for property lookup):
@@ -585,6 +602,13 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
             requiredPhrases.push(phrase);
             return ' ';
         }
+        // Wikilink brackets alone would match every value, so they stay text.
+        if (fmkey !== undefined && fmval !== undefined) {
+            const prefix = normalizePropValue(stripQuotes(fmval));
+            if (prefix === '') return args[0] as string;
+            frontmatterPrefixes.push({ key: fmkey, prefix, negated: fmneg === '!' });
+            return ' ';
+        }
         // A standalone `.ext` word binds only a known file type; any other
         // extension stays text, the same fallthrough as an unknown is: value.
         if (ftype !== undefined) {
@@ -608,7 +632,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         Object.keys(frontmatter).length === 0 &&
         includePaths.length === 0 &&
         includeFolders.length === 0 &&
-        exclude.length === 0 && requiredPhrases.length === 0 &&
+        exclude.length === 0 && requiredPhrases.length === 0 && frontmatterPrefixes.length === 0 &&
         numeric.length === 0 && numericMismatch.length === 0 &&
         dateAfter === null && dateBefore === null && openedAfter === null && createdAfter === null &&
         !folderNote && fileTypes.size === 0;
@@ -636,6 +660,7 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
         numericTypeMismatch: numericMismatch.length ? numericMismatch : null,
         exclude: exclude.length ? exclude : null,
         requiredPhrases: requiredPhrases.length ? requiredPhrases : null,
+        frontmatterPrefixes: frontmatterPrefixes.length ? frontmatterPrefixes : null,
     };
     return { cleanedQuery, filters };
 }
@@ -647,8 +672,10 @@ const TRAILING_EMPTY_FILTER_RE = /(?:^|\s)(?:(?:tag|path|is|[Ff]ilter|[Ff]):"?|#
 // A quoted value or a property filter at the end of the query that is not closed yet.
 const TRAILING_OPEN_QUOTE_RE = /(?:^|\s)(?:path|[Ff]ilter|[Ff]):"[^"]*$/;
 const TRAILING_OPEN_PROPERTY_RE = new RegExp(`(?:^|\\s)\\[${TAG_CH}+\\s*[:<>=][^\\]]*$`, 'u');
+// `frontmatter:` at the end of the query still without a full `key:value`, or with an open quote.
+const TRAILING_FRONTMATTER_START_RE = new RegExp(`(?:^|\\s)${FRONTMATTER_FILTER_SRC}(?:${TAG_CH}+(?::!?(?:"[^"]*)?)?)?$`, 'u');
 // A quoted value that is closed: its quotes cannot open another one.
-const CLOSED_QUOTED_VALUE_RE = /(?:^|\s)(?:path|[Ff]ilter|[Ff]):"[^"]*"/g;
+const CLOSED_QUOTED_VALUE_RE = new RegExp(`(?:^|\\s)(?:(?:path|[Ff]ilter|[Ff]):|${FRONTMATTER_FILTER_SRC}${TAG_CH}+:!?)"[^"]*"`, 'gu');
 
 export type UnfinishedFilter = 'date' | 'other';
 
@@ -665,7 +692,7 @@ export function unfinishedFilterAtEnd(query: string, ctx: FilterContext): Unfini
     // The parsed text: in `f:"the day before:"` the ending is part of a complete filter.
     const text = parseQuery(typed, ctx).cleanedQuery;
     if (TRAILING_DATE_START_RE.test(typed) && TRAILING_DATE_START_RE.test(text)) return 'date';
-    const isUnfinished = [TRAILING_EMPTY_FILTER_RE, TRAILING_OPEN_PROPERTY_RE].some(re => re.test(typed) && re.test(text));
+    const isUnfinished = [TRAILING_EMPTY_FILTER_RE, TRAILING_OPEN_PROPERTY_RE, TRAILING_FRONTMATTER_START_RE].some(re => re.test(typed) && re.test(text));
     return isUnfinished ? 'other' : null;
 }
 
@@ -733,12 +760,31 @@ function lookupProp(
     key: string,
 ): string | string[] | undefined {
     if (!props) return undefined;
-    if (props[key] !== undefined) return props[key];
+    // Own keys only: a query for `constructor` must not read Object.prototype.
+    if (Object.prototype.hasOwnProperty.call(props, key)) return props[key];
     const lk = key.toLowerCase();
     for (const k of Object.keys(props)) {
         if (k.toLowerCase() === lk) return props[k];
     }
     return undefined;
+}
+
+// The values `frontmatter:key:` reads. Tags and aliases are indexed in fields of their own
+// (tags together with the note's inline #tags), not among the properties.
+function frontmatterValues(meta: ChunkMeta['metadata'], key: string): string[] {
+    const lk = key.toLowerCase();
+    if (lk === 'tags') return (meta.tags ?? []).map(t => t.replace(/^#/, ''));
+    if (lk === 'aliases' || lk === 'alias') return meta.aliases ?? [];
+    const value = lookupProp(meta.properties, key);
+    return value === undefined ? [] : Array.isArray(value) ? value : [value];
+}
+
+const ALIASED_WIKILINK_RE = /\[\[[^\]|]*\|([^\]]*)\]\]/g;
+
+// A link can be typed by its path, its note name or its alias (the text Obsidian shows).
+function valueStartsWith(value: string, prefix: string): boolean {
+    return [normalizePropValue(value), toDisplayForm(value), value.replace(ALIASED_WIKILINK_RE, '$1')]
+        .some(form => form.toLowerCase().startsWith(prefix));
 }
 
 // The time `opened-after:` judges a note by: the later of its last-opened time
@@ -771,6 +817,7 @@ const DECIDED_WITHOUT_INDEX: Record<keyof QueryFilters, boolean> = {
     createdAfter: false, // the created property lives in the index
     exclude: false,
     requiredPhrases: false,
+    frontmatterPrefixes: false,
 };
 
 /** True when judging the filters needs the notes' text, which the resident frame lacks. */
@@ -813,6 +860,9 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
         const exact = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"');
         return { key: k, expected: normalizePropValue(exact ? raw.slice(1, -1) : raw), exact };
     });
+    // A tag may be typed with its `#`.
+    const prefixClauses = (f.frontmatterPrefixes ?? []).map(c =>
+        c.key.toLowerCase() === 'tags' ? { ...c, prefix: c.prefix.replace(/^#/, '') } : c);
     const numericClauses = f.numeric ?? [];
     // Date bounds: `after:D` lower bound = start-of-period(D) (parseDateMs already
     // floors a bare year/month/day to its start); `before:D` upper bound is the
@@ -866,6 +916,10 @@ export function compileMatcher(f: QueryFilters, ctx?: FilterContext): (chunk: Ch
                 return exact ? actNorm === expected : actNorm.includes(expected);
             });
             if (!hit) return false;
+        }
+
+        for (const { key, prefix, negated } of prefixClauses) {
+            if (frontmatterValues(meta, key).some(v => valueStartsWith(v, prefix)) === negated) return false;
         }
 
         // Numeric comparison (value-inclusive). Missing key / non-numeric value →

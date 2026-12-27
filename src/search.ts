@@ -276,7 +276,7 @@ type FileContent =
 // Any metadata filter that narrows the note set for scoped tag suggestions?
 // `-term` and `filter:word` alone do not count: they are body-level and deliberately ignored here.
 function hasScopingFilters(f: QueryFilters): boolean {
-    return !!(f.tags?.length || f.frontmatter || f.includePaths?.length ||
+    return !!(f.tags?.length || f.frontmatter || f.frontmatterPrefixes?.length || f.includePaths?.length ||
         f.includeFolders?.length || f.numeric?.length || f.dateAfter || f.dateBefore ||
         f.openedAfter || f.createdAfter || f.folderNote || f.fileTypes?.length || f.numericTypeMismatch?.length);
 }

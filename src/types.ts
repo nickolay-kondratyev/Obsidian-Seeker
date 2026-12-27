@@ -174,6 +174,16 @@ export interface QueryFilters {
     // title/text contains EVERY one of these. Each entry is a normalized phrase
     // (query-parser.ts phraseForMatch). Applied note-level in search(), like `exclude`.
     requiredPhrases: string[] | null;
+    // `frontmatter:key:value` / `fm:key:value`: the property starts with `prefix`
+    // (bind form, see query-parser.ts); `negated` (`!value`) keeps the notes whose
+    // property does not, also those without the property. A note must pass all.
+    frontmatterPrefixes: FrontmatterPrefixFilter[] | null;
+}
+
+export interface FrontmatterPrefixFilter {
+    key: string;
+    prefix: string;
+    negated: boolean;
 }
 
 // Vault-specific facts the PURE parser/matcher (query-parser.ts) can't read for

@@ -431,16 +431,50 @@ describe('filter: pills', () => {
     });
 });
 
+describe('frontmatter: pills', () => {
+    it.each([
+        ['fm:status:open', 'status:open'],
+        ['Frontmatter:status:!closed', 'status:!closed'],
+        ['fm:status:"in progress"', 'status:"in progress"'],
+    ])('GIVEN %s seeded THEN it is a frontmatter pill', (raw, value) => {
+        expect(queryDraftFromString(`notes ${raw}`, NOW_MS)).toEqual({ text: 'notes', tokens: [{ op: 'frontmatter', value, key: undefined }] });
+    });
+
+    it('GIVEN a frontmatter pill THEN its query token is the long form', () => {
+        expect(serializePill({ op: 'frontmatter', value: 'status:!closed' })).toBe('frontmatter:status:!closed');
+    });
+
+    it.each(['fm:status', 'fm:status:', 'fm:status:!', 'fm:status:"in', 'fm:status:[['])('GIVEN %s THEN it stays text', raw => {
+        expect(queryDraftFromString(raw, NOW_MS)).toEqual({ text: raw, tokens: [] });
+    });
+
+    it.each(['fm:', 'notes fm:sta'])('GIVEN %s typed THEN the matching property is offered in the long form', text => {
+        const d = deriveSuggestions(text, { suggester: filterMenuSuggester(), dateFieldLabel: 'created', nowMs: NOW_MS });
+        expect(d.sugg.items).toEqual([{ type: 'text', accept: text.replace(/fm:.*/, 'frontmatter:status:'), label: 'status:', hint: '1 notes' }]);
+    });
+
+    it('GIVEN a property name the filter cannot bind THEN it is not offered', () => {
+        const suggester = { isNumericKey: () => false, listSuggestions: () => [{ kind: 'fieldkey' as const, value: 'date created:', accept: '[date created:', ghost: '', label: '', count: 1 }] };
+        const d = deriveSuggestions('fm:da', { suggester, dateFieldLabel: 'created', nowMs: NOW_MS });
+        expect(d.sugg.open).toBe(false);
+    });
+
+    it('GIVEN a value being typed THEN no menu opens, so Enter keeps the typed value', () => {
+        const d = deriveSuggestions('fm:status:dr', { suggester: filterMenuSuggester(), dateFieldLabel: 'created', nowMs: NOW_MS });
+        expect(d.sugg.open).toBe(false);
+    });
+});
+
 describe('filter menu — rows offered', () => {
     it('lists the filters in order, plain-language label first', () => {
         expect(filterMenuRows('created').map(r => r.label)).toEqual([
-            'Tag', 'Folder', 'Contains word', 'Property', 'Created on/after', 'Created on/before', 'Opened on/after', 'Folder notes only',
+            'Tag', 'Folder', 'Contains word', 'Property', 'Property starts with', 'Created on/after', 'Created on/before', 'Opened on/after', 'Folder notes only',
         ]);
     });
 
     it('shows the syntax each row stands for', () => {
         expect(filterMenuRows('created').map(r => r.syntax)).toEqual([
-            'tag:', 'path:', 'filter:', '[key:value]', 'created-after:', 'before:', 'opened-after:', 'is:folder-note',
+            'tag:', 'path:', 'filter:', '[key:value]', 'frontmatter:key:value', 'created-after:', 'before:', 'opened-after:', 'is:folder-note',
         ]);
     });
 
