@@ -12,6 +12,7 @@ import { DEFAULT_DIRECT_MATCH_RULES, directMatchRulesFromPersisted, type DirectM
 import { customSearchCommandsFromPersisted, type CustomSearchCommand } from './custom-search-commands';
 import { folderAliasesFromPersisted, type FolderAlias } from './folder-filter';
 import { searchAliasesFromPersisted, type SearchAlias } from './search-alias';
+import type { QueryTiming } from './query-timing';
 
 export type Device = 'webgpu' | 'wasm';
 export type RequestedDevice = Device | 'auto';
@@ -84,7 +85,8 @@ export type Dtype = 'q4f16' | 'q4' | 'q8' | 'fp32';
 // validation (validate-then-switch). Captures the repo, whether it validated,
 // and on success the measured dim / resolved dtype+device / pinned revision,
 // else the plain-language error. Additive/forward-only.
-export const LOG_SCHEMA_VERSION = 19;
+// v20: QueryTimingEntry — per-query waits (query-timing.ts). Additive/forward-only.
+export const LOG_SCHEMA_VERSION = 20;
 
 // ---- chunk model ----
 
@@ -1814,6 +1816,17 @@ export interface SidecarHydrateEntry {
     [key: string]: string | number | boolean | null | undefined;
 }
 
+// One typed query as the user waited for it (query-timing.ts has the meaning of the
+// times). Holds no query text, so no `searchId` either: that embeds the query.
+export type QueryKind = 'frontmatter' | 'file-name' | 'tag' | 'filter' | 'semantic';
+
+export interface QueryTimingEntry extends QueryTiming {
+    type: 'query-timing';
+    timestamp: string;
+    kind: QueryKind;
+    modelFree: boolean;
+}
+
 // Stamped onto every entry by logger.append(). Optional so pre-v9 logs (which
 // predate device/session attribution) still parse — the report treats a missing
 // deviceId as 'legacy' and a missing sessionId as un-scopable.
@@ -1833,6 +1846,7 @@ export type LogEntry = (
     | IndexProgressEntry
     | IndexCompleteEntry
     | SearchEntry
+    | QueryTimingEntry
     | ClickEntry
     | ErrorEntry
     | ResetEntry

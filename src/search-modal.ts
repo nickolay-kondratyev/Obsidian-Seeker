@@ -14,6 +14,7 @@ import type { RecentSearches } from './recents';
 import { MATCH_STRENGTH_MIN_NOTES } from './types';
 import type { SearchOrchestrator } from './search';
 import type { SeekerLogger } from './logger';
+import { QueryTimer, type FirstRowsSource, type QueryTiming } from './query-timing';
 import { ENGLISH_STOPWORDS } from './bm25';
 import { buildHighlightRanges } from './highlight';
 import { sanitizeSnippet } from './snippet';
@@ -404,6 +405,7 @@ export class SeekerSearchModal extends Modal {
     // Debounce for the post-query "settled" signal (separate from the 200 ms search
     // debounce). Reset on every keystroke; fires onSearchActivity(false) on idle.
     private settleTimer: number | null = null;
+    private readonly queryTimer = new QueryTimer((query, timing) => void this.logQueryTiming(query, timing));
 
     constructor(
         app: App,
@@ -653,6 +655,7 @@ export class SeekerSearchModal extends Modal {
         // guard this flag feeds) assumes "closed" is already visible to any
         // async completion that races this call.
         this.closed = true;
+        this.queryTimer.abandon();
         // Closing while results are showing is the second commitment signal
         // (the search was answered by a snippet alone — no result opened).
         // openResult's plain-open path also lands here after its own capture;
@@ -882,6 +885,7 @@ export class SeekerSearchModal extends Modal {
             this.clearRecentSelection();
         }
         this.lastQuery = query;
+        this.queryTimer.start(query);
         // Indicator + board suppression follow the query as soon as it is typed, not
         // only after the debounce; blank queries clear them.
         const wasSimpleSearch = this.simpleSearchActive;
@@ -904,7 +908,7 @@ export class SeekerSearchModal extends Modal {
             return;
         }
         // No debounce for these: the user can open a note before the search starts.
-        if (this.showEarlyResults(query)) {
+        if (this.showEarlyResults(query, 'instant')) {
             // An older search still in flight must not paint over them.
             this.currentSearch++;
         } else if (this.partialResultsQuery !== null || this.listsRecentFiles) {
@@ -925,27 +929,28 @@ export class SeekerSearchModal extends Modal {
     // The instant results (file-name or direct matches, or a tag-only query's notes) ahead of the
     // search. Not over the complete results of the same query (a trailing space re-emits
     // it): that would shrink the list to these rows and lose the row the user selected.
-    private showEarlyResults(query: string): boolean {
+    private showEarlyResults(query: string, source: FirstRowsSource): boolean {
         if (this.completeResultsQuery === query.trim()) return false;
-        return this.showInstantResults(query, SEARCHING_REST_STATUS);
+        return this.showInstantResults(query, SEARCHING_REST_STATUS, source);
     }
 
     // Paint what can be listed without waiting (SearchOrchestrator.instantResults), with
     // `status` on a line below it. False (nothing painted) when there is nothing to list,
     // or it cannot be judged yet.
-    private showInstantResults(query: string, status: string): boolean {
+    private showInstantResults(query: string, status: string, source: FirstRowsSource): boolean {
         // Rows already listed for this query stay while its filters cannot be judged
         // (`-term`, index changing): they passed when they were painted.
         const listed = this.partialResultsQuery === query.trim() ? this.currentResults : [];
-        return this.paintPartialResults(query, this.orchestrator.instantResults(query, MAX_RESULTS) ?? listed, status);
+        return this.paintPartialResults(query, this.orchestrator.instantResults(query, MAX_RESULTS) ?? listed, status, source);
     }
 
-    private paintPartialResults(query: string, matches: ScoredChunk[], status: string): boolean {
+    private paintPartialResults(query: string, matches: ScoredChunk[], status: string, source: FirstRowsSource): boolean {
         if (matches.length === 0) return false;
         // The previous query's entry must not label a click on these rows.
         this.latestSearchEntry = null;
         this.renderResults(matches, status);
         this.partialResultsQuery = query.trim();
+        this.queryTimer.rowsListed(query, source, matches.length);
         return true;
     }
 
@@ -965,7 +970,7 @@ export class SeekerSearchModal extends Modal {
         if (this.closed || this.lastQuery.trim() !== query) return;
         // Not over the complete results, new or re-emitted (see showEarlyResults).
         if (this.completeResultsQuery === query.trim()) return;
-        if (this.paintPartialResults(query, matches, this.searchStatus)) return;
+        if (this.paintPartialResults(query, matches, this.searchStatus, 'late')) return;
         // Rows kept while they could not be judged (showInstantResults) no longer pass.
         if (this.partialResultsQuery === query) this.renderStatus(this.searchStatus);
     }
@@ -974,7 +979,7 @@ export class SeekerSearchModal extends Modal {
     // openable while the model loads, and when it or the search fails.
     private showSearchStatus(query: string, status: string): void {
         this.searchStatus = status;
-        if (!this.showInstantResults(query, status)) this.renderStatus(status);
+        if (!this.showInstantResults(query, status, 'late')) this.renderStatus(status);
     }
 
     // Reflect the query kind in the view: the "Simple search" chip and the results
@@ -1036,8 +1041,9 @@ export class SeekerSearchModal extends Modal {
             this.searchStatus = SEARCHING_REST_STATUS;
             // A model-free search answers at once: keep the rows the keystroke painted
             // rather than paint them a second time just before the full results.
-            const listed = modelFree ? this.partialResultsQuery === query : this.showEarlyResults(query);
+            const listed = modelFree ? this.partialResultsQuery === query : this.showEarlyResults(query, 'late');
             if (!listed) this.setSearching();
+            const searchAnswered = this.queryTimer.timeSearch(query);
             const { results, entry, visitsPending } = await this.orchestrator.search(query, MAX_RESULTS);
             // Stale (a newer query landed) or the modal closed mid-search — in
             // the closed case `renderResults` would otherwise paint into
@@ -1045,17 +1051,34 @@ export class SeekerSearchModal extends Modal {
             // IntersectionObserver that onClose already ran and will never
             // disconnect.
             if (id !== this.currentSearch || this.closed) return;
+            searchAnswered();
             this.latestSearchEntry = entry;
             this.latestResultsShown = results;
             this.latestSearchCompletedAt = performance.now();
             this.renderResults(results);
             this.setRowsMissVisits(visitsPending);
             this.completeResultsQuery = query.trim();
+            this.queryTimer.completed(query, results.length);
         } catch (e) {
             if (id !== this.currentSearch || this.closed) return;
             this.showSearchStatus(query, `Error: ${e instanceof Error ? e.message : String(e)}`);
         } finally {
             this.endInFlight();
+        }
+    }
+
+    private async logQueryTiming(query: string, timing: QueryTiming): Promise<void> {
+        try {
+            await this.logger.append({
+                type: 'query-timing',
+                timestamp: new Date().toISOString(),
+                kind: this.orchestrator.queryKind(query),
+                modelFree: this.orchestrator.isModelFreeQuery(query),
+                ...timing,
+            });
+        } catch (e) {
+            // Metrics only: never break the search over them.
+            await this.logger.appendError('query-timing', e).catch(() => {});
         }
     }
 

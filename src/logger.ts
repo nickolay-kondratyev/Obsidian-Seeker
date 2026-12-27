@@ -36,10 +36,10 @@
 import type { App } from 'obsidian';
 import type {
     LogEntry, LogMeta, InitEntry, PlatformEntry,
-    IndexCompleteEntry, SearchEntry, ErrorEntry,
+    IndexCompleteEntry, SearchEntry, ErrorEntry, QueryTimingEntry, QueryKind,
     CrashDetectedEntry, DeltaApplyEntry, LoadEntry, LongTaskEntry,
 } from './types';
-import { LOG_SCHEMA_VERSION } from './types';
+import { LOG_SCHEMA_VERSION, distributionStats } from './types';
 import { isMobilePlatform } from './platform';
 import { cyrb53Hex } from './chunker';
 import { redactEntries } from './redact';
@@ -74,6 +74,7 @@ const REPORT_JSON_PATH = 'seeker-report.json';
 // truncation explicit — no silent capping.
 const REPORT_CAPS: Record<string, number> = {
     search: 150,
+    'query-timing': 150,
     error: 300,
     'index-progress': 50,
     'index-complete': 100,
@@ -811,6 +812,8 @@ export class SeekerLogger {
             lines.push(`- Last model load: ${lastLoad.actualDevice} (dtype=${lastLoad.dtype})${lastLoad.glue ? ` · glue ${lastLoad.glue}` : ''}${proxyNote}${webgpuNote}`);
         }
         lines.push(`- Searches ${searches.length} · index runs ${indexes.length} · errors ${errors.length} · crashes ${crashes.length}`);
+        const timings = filterByType<QueryTimingEntry>(d.entries, 'query-timing');
+        if (timings.length > 0) lines.push(...queryTimingTable(timings));
         // Main-thread stall rollup by phase (issue #5): the question every jank
         // triage starts with — WHAT was Seek doing during the stalls — answered
         // in the summary instead of via hand-grepping the JSON. 'idle' here
@@ -902,6 +905,26 @@ export class SeekerLogger {
 
 function filterByType<T extends LogEntry>(entries: LogEntry[], type: T['type']): T[] {
     return entries.filter((e): e is T => e.type === type);
+}
+
+// p50 / p95 per query kind, from the keystroke (query-timing.ts).
+function queryTimingTable(timings: readonly QueryTimingEntry[]): string[] {
+    const kinds: QueryKind[] = ['frontmatter', 'file-name', 'tag', 'filter', 'semantic'];
+    const cell = (samples: Array<number | null>): string => {
+        const stats = distributionStats(samples.filter((v): v is number => v !== null));
+        return stats ? `${stats.p50.toFixed(0)} / ${stats.p95.toFixed(0)}` : '–';
+    };
+    const rows = kinds.flatMap(kind => {
+        const ofKind = timings.filter(t => t.kind === kind);
+        return ofKind.length === 0 ? []
+            : [`| ${kind} | ${ofKind.length} | ${cell(ofKind.map(t => t.firstRowsMs))} | ${cell(ofKind.map(t => t.fullResultsMs))} |`];
+    });
+    return [
+        '\n## Query Timings (ms from the keystroke, p50 / p95)',
+        '| Kind | n | First rows | Full results |',
+        '|---|---|---|---|',
+        ...rows,
+    ];
 }
 
 function fmtMB(v: number | null): string { return v == null ? 'unknown' : `${v.toFixed(0)} MB`; }

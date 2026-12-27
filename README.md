@@ -243,6 +243,8 @@ These assets are cached on-device afterward, so there are no repeat downloads an
 
 Seeker writes diagnostic logs (indexing progress, search activity, and errors) to local files inside your vault to help debug performance and relevance. These logs stay on your device and are never transmitted. You can also generate a search and relevance diagnostics report of your recent searches, with note titles and metadata (no note content); it is written to Seeker's local plugin folder.
 
+Seeker also logs how long each search takes: the time to the first results and to the full results, by kind of search (frontmatter match, file name, tag, filter, semantic). These entries contain no query text. The **Generate logging report** button in Settings shows the typical (p50) and slow (p95) times.
+
 Seeker sends no logs or data about your index or your queries to anyone.
 
 ## For developers

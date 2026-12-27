@@ -320,6 +320,18 @@ describe('report generation', () => {
         expect(md).toContain('`self` 5×');       // this window, not Seek's iframe
     });
 
+    it('tables the query timings per kind', async () => {
+        const adapter = new FakeAdapter();
+        const logger = new SeekerLogger(makeApp(adapter), 'seeker', 'vault-1');
+        await logger.append({
+            type: 'query-timing', timestamp: new Date().toISOString(), kind: 'frontmatter', modelFree: true,
+            completed: true, firstRowsMs: 4, firstRowsSource: 'instant', searchMs: 20, fullResultsMs: 31, resultCount: 2,
+        });
+
+        await logger.writeReport();
+        expect(adapter.files.get('seeker-report.md')!).toContain('| frontmatter | 1 | 4 / 4 | 31 / 31 |');
+    });
+
     it('redacts paths and queries when asked, and says so', async () => {
         const adapter = new FakeAdapter();
         const logger = new SeekerLogger(makeApp(adapter), 'seeker', 'vault-1');

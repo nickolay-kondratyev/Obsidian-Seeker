@@ -8,7 +8,7 @@
 
 import type { App, DataAdapter } from 'obsidian';
 import { Notice, TFile } from 'obsidian'; // value imports: reindexDelta uses `instanceof TFile`; the quota gate toasts
-import type { Chunk, ChunkMeta, ScoredChunk, SearchEntry, IndexCompleteEntry, IndexProgressEntry, ResetEntry, DeltaApplyEntry, QueryFilters, FilterContext, SeekerSettings, MemorySnapshot } from './types';
+import type { Chunk, ChunkMeta, ScoredChunk, SearchEntry, QueryKind, IndexCompleteEntry, IndexProgressEntry, ResetEntry, DeltaApplyEntry, QueryFilters, FilterContext, SeekerSettings, MemorySnapshot } from './types';
 import { snapshotMemory, memoryDelta, distributionStats } from './types';
 import { MarkdownChunker, cyrb53Hex } from './chunker';
 import { cleanDenseText, cleanDenseBody } from './dense-clean';
@@ -139,6 +139,7 @@ const RESULT_SNIPPET_MAX_CHARS = 200;
 const SIMPLE_SEARCH_BODY_BATCH = 256;
 
 // Search-log correlation id: timestamp + the query's first characters.
+// #tech-debt:tid_2466_e redacted reports do not hide the query text in this id.
 const SEARCH_ID_QUERY_CHARS = 20;
 function makeSearchId(query: string): string {
     return `${Date.now()}-${query.slice(0, SEARCH_ID_QUERY_CHARS)}`;
@@ -3898,6 +3899,16 @@ export class SearchOrchestrator {
         const parsed = parseQuery(query, filterCtx);
         if (parsed.cleanedQuery === '') return true;
         return this.simpleSearchPlan(query, filterCtx, parsed) !== null;
+    }
+
+    // What a query is for the timing metrics: which lane answers it first.
+    queryKind(query: string): QueryKind {
+        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
+        if (cleanedQuery === '') return filters?.tags ? 'tag' : 'filter';
+        if (this.directMatchKeysOf(cleanedQuery).length > 0) return 'frontmatter';
+        // [] = no file has that name, or the filters exclude all of them. null (cannot be
+        // judged now) stays 'file-name'.
+        return this.fileNameMatches(query)?.length === 0 ? 'semantic' : 'file-name';
     }
 
     // Tag counts among notes that pass the metadata filters in `query` (the
