@@ -43,13 +43,14 @@ interface ModalInternals {
     applyRowBadge(row: object, r: Partial<ScoredChunk>): void;
     applyRowDates(row: object, notePath: string, nowMs: number): void;
     renderResults(results: ScoredChunk[]): void;
+    showsOpened: boolean;
     setSearching(): void;
 }
 
-function makeModal(vault: object = {}): ModalInternals {
+function makeModal(vault: object = {}, orchestrator: object = {}): ModalInternals {
     const app = { vault } as unknown as App;
     const modal = new SeekerSearchModal(
-        app, {} as SearchOrchestrator, {} as SeekerLogger,
+        app, orchestrator as SearchOrchestrator, {} as SeekerLogger,
         { ready: true, ensureLoaded: vi.fn(async () => {}) }, structuredClone(DEFAULT_SETTINGS),
     );
     return Object.assign(modal, { app }) as unknown as ModalInternals; // the Modal stub keeps no app
@@ -104,6 +105,32 @@ describe('GIVEN a file modified 60 days ago and created 90 days ago', () => {
 
     it('WHEN the platform gives no creation time THEN only Modified is shown', () => {
         expect(paintDates(0).allText).toEqual(['Modified', '60 days ago']);
+    });
+});
+
+describe('GIVEN a file opened 30 days ago', () => {
+    const DAY_MS = 86_400_000;
+    const NOW_MS = new Date(2026, 9, 30, 12).getTime();
+
+    const paintLabels = (showsOpened: boolean, openedMs: number | undefined): string[] => {
+        const file = Object.assign(new TFile(), { stat: { mtime: NOW_MS - 60 * DAY_MS, ctime: 0, size: 1 } });
+        const row = { datesEl: new FakeEl() };
+        const modal = makeModal({ getAbstractFileByPath: () => file }, { lastOpenedMs: () => openedMs });
+        modal.showsOpened = showsOpened;
+        modal.applyRowDates(row, 'old.md', NOW_MS);
+        return row.datesEl.allText;
+    };
+
+    it('WHEN its row is in a list ordered by last opened THEN Opened comes first', () => {
+        expect(paintLabels(true, NOW_MS - 30 * DAY_MS)).toEqual(['Opened', '30 days ago', 'Modified', '60 days ago']);
+    });
+
+    it('WHEN its row is in another list THEN Opened is not shown', () => {
+        expect(paintLabels(false, NOW_MS - 30 * DAY_MS)).toEqual(['Modified', '60 days ago']);
+    });
+
+    it('WHEN the file was never opened THEN there is no Opened line', () => {
+        expect(paintLabels(true, undefined)).toEqual(['Modified', '60 days ago']);
     });
 });
 

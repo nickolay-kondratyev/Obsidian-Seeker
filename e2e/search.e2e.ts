@@ -33,7 +33,7 @@ const SEEKER_DOM = {
 	resultTitle: ".seeker-result-title",
 	/** `src/search-modal.ts` applyRowBadge: the "Direct match · <property> = <value>" / "Mentions <id>" badge (hidden on ranked rows). */
 	resultDirectBadge: ".seeker-result-direct",
-	/** `src/search-modal.ts` applyRowDates: a row's Modified / Created lines (tooltip = ISO 8601), in that order. */
+	/** `src/search-modal.ts` applyRowDates: a row's Opened / Modified / Created lines (tooltip = ISO 8601), in that order. */
 	resultDateLine: ".seeker-result-dates .seeker-result-date",
 	/** Inside a date line: the visible time-ago `<time>` value. */
 	resultDateValue: ".seeker-result-date-val",
@@ -653,7 +653,7 @@ test("e1d. result row: shows how long ago the file was modified", async ({}, tes
 		const row = page.locator(SEEKER_DOM.resultRow, {
 			has: page.locator(SEEKER_DOM.resultTitle, { hasText: new RegExp(`^${basenameOf(oldNote.path)}$`) }),
 		});
-		const modified = row.locator(SEEKER_DOM.resultDateLine).first().locator(SEEKER_DOM.resultDateValue);
+		const modified = row.locator(SEEKER_DOM.resultDateLine, { hasText: "Modified" }).locator(SEEKER_DOM.resultDateValue);
 		await expect(modified).toBeVisible({ timeout: RESULTS_TIMEOUT_MS });
 		await expect(modified).toHaveText(`${oldNote.ageDays} days ago`);
 		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("result-dates-relative.png") });

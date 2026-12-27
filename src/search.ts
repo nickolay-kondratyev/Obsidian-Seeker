@@ -4023,6 +4023,20 @@ export class SearchOrchestrator {
         return rows;
     }
 
+    // Whether the rows `query` lists are ordered by last opened: the blank box (recentFiles),
+    // a filter-only query (browseFilterOnly), or an `opened-after:` simple search
+    // (simpleSearchOrder). Ranked results are not.
+    ordersByLastOpened(query: string): boolean {
+        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
+        if (cleanedQuery === '') return true;
+        return !!filters?.openedAfter && !filters.tags && this.isSimpleSearchQuery(query);
+    }
+
+    // The newest known open, as memory has it (see refreshOpenHistory); undefined = never.
+    lastOpenedMs(path: string): number | undefined {
+        return this.openHistory?.lastOpenedMs(path);
+    }
+
     // When the user last had the note in hand: the newer of last opened and last modified,
     // in epoch ms. undefined when neither is known. The open times are the ones in memory:
     // see refreshOpenHistory.

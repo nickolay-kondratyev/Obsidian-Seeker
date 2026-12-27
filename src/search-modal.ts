@@ -332,6 +332,8 @@ export class SeekerSearchModal extends Modal {
     private selectedRecent: number | null = null;
     // The listed rows are the resting state's recent files, not the answer to a query.
     private listsRecentFiles = false;
+    // The painted rows are ordered by last opened, so each one says when that was.
+    private showsOpened = false;
     // The user pointed at, scrolled or arrowed through the resting rows: they must not
     // change any more, or Enter or a click could open another file than the one meant.
     private restingRowsInUse = false;
@@ -953,7 +955,7 @@ export class SeekerSearchModal extends Modal {
         if (matches.length === 0) return false;
         // The previous query's entry must not label a click on these rows.
         this.latestSearchEntry = null;
-        this.renderResults(matches, status);
+        this.renderResults(matches, status, this.orchestrator.ordersByLastOpened(query));
         this.partialResultsQuery = query.trim();
         this.queryTimer.rowsListed(query, source, matches.length);
         return true;
@@ -1067,7 +1069,7 @@ export class SeekerSearchModal extends Modal {
             this.latestSearchEntry = entry;
             this.latestResultsShown = results;
             this.latestSearchCompletedAt = performance.now();
-            this.renderResults(results);
+            this.renderResults(results, undefined, this.orchestrator.ordersByLastOpened(query));
             this.setRowsMissVisits(visitsPending);
             this.completeResultsQuery = query.trim();
             this.queryTimer.completed(query, results.length);
@@ -1135,6 +1137,7 @@ export class SeekerSearchModal extends Modal {
         if (files.length === 0) return;
         this.currentResults = files;
         this.listsRecentFiles = true;
+        this.showsOpened = true;
         this.selectedIndex = 0;
         this.paintFirstRows(files);
     }
@@ -1366,7 +1369,7 @@ export class SeekerSearchModal extends Modal {
     // re-renders. The orchestrator already deduped to one-per-note upstream.
     // `pendingStatus` marks a partial set (file-name matches while the search runs):
     // it shows below the rows.
-    private renderResults(results: ScoredChunk[], pendingStatus?: string): void {
+    private renderResults(results: ScoredChunk[], pendingStatus?: string, showsOpened = false): void {
         const container = this.resultsEl;
         if (!container) return;
         container.removeClass('is-loading');
@@ -1406,6 +1409,7 @@ export class SeekerSearchModal extends Modal {
         this.recentRows = [];
         this.selectedRecent = null;
         this.listsRecentFiles = false;
+        this.showsOpened = showsOpened;
 
         this.paintFirstRows(results);
         // After the rows: they set the selection.
@@ -1438,6 +1442,9 @@ export class SeekerSearchModal extends Modal {
 
     private onOpenTimesChanged(): void {
         this.repaintRecentFiles();
+        // Rows that kept their place can still have a newer open time.
+        const nowMs = Date.now();
+        this.rows.forEach((row, i) => this.applyRowDates(row, this.currentResults[i].note_path, nowMs));
         // The recent files are rows, but no search results: they are not on the board.
         if (!this.listsRecentFiles) this.resultBoard?.repaint(this.boardTilesOf(this.currentResults));
     }
@@ -1730,9 +1737,9 @@ export class SeekerSearchModal extends Modal {
         else row.directEl.removeAttribute('title');
     }
 
-    // Paint the row's Modified / Created column from the LIVE file stats (not
+    // Paint the row's Opened / Modified / Created column. Modified and Created are LIVE file stats (not
     // the index: the stored chunk has no ctime, and mtime there can lag an
-    // unindexed edit). Hidden when the path no longer resolves to a file.
+    // unindexed edit); Opened is there only when it orders the rows (showsOpened). Hidden when the path no longer resolves to a file.
     // Visible text is relative to `nowMs` (one per render, no live ticking);
     // the tooltip carries the precise local ISO 8601 value.
     private applyRowDates(row: SeekerResultRow, notePath: string, nowMs: number): void {
@@ -1742,7 +1749,9 @@ export class SeekerSearchModal extends Modal {
         const hasCreated = stat !== null && stat.ctime > 0;
         const modifiedAgo = stat ? formatTimeAgo(stat.mtime, nowMs) : '';
         const createdAgo = hasCreated ? formatTimeAgo(stat.ctime, nowMs) : '';
-        const sig = stat ? `${stat.mtime}|${stat.ctime}|${modifiedAgo}|${createdAgo}` : '';
+        const openedMs = stat && this.showsOpened ? this.orchestrator.lastOpenedMs(notePath) : undefined;
+        const openedAgo = openedMs === undefined ? '' : formatTimeAgo(openedMs, nowMs);
+        const sig = stat ? `${openedMs}|${openedAgo}|${stat.mtime}|${stat.ctime}|${modifiedAgo}|${createdAgo}` : '';
         if (row.datesEl.dataset.sig === sig) return;
         row.datesEl.dataset.sig = sig;
         row.datesEl.empty();
@@ -1756,6 +1765,8 @@ export class SeekerSearchModal extends Modal {
         };
         // Tooltips say these are FILE times: the meta line's `created` is the
         // note's frontmatter property, which can differ (e.g. a copied note).
+        // First: it is what the rows are ordered by.
+        if (openedMs !== undefined) line('Opened', 'File last opened', openedMs, openedAgo);
         line('Modified', 'File last modified', stat.mtime, modifiedAgo);
         if (hasCreated) line('Created', 'File created on this device', stat.ctime, createdAgo);
     }

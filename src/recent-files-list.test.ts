@@ -66,6 +66,7 @@ class FakeEl {
     children: FakeEl[] = [];
     classes: Set<string>;
     attrs: Record<string, string>;
+    dataset: Record<string, string> = {};
     visible = true;
     scrollTop = 0; clientHeight = 0; offsetTop = 0; offsetHeight = 0;
     private listeners: Record<string, Listener[]> = {};
@@ -532,4 +533,28 @@ it('GIVEN the running plugin WHEN Visit History announces its api THEN its visit
     plugins.running(answers);
     handlers[VISIT_HISTORY_API_READY_EVENT]();
     await vi.waitFor(() => { expect(started.lastOpenedMs(VISITED_NOW)).toBe(VISITS[0].lastVisitMs); });
+});
+
+describe('GIVEN the search window WHEN it lists files', () => {
+    const showsOpened = (w: ReturnType<typeof openWindow>): boolean => (w.modal as unknown as { showsOpened: boolean }).showsOpened;
+    const showsOpenedAfter = async (query: string): Promise<boolean> => {
+        await s.coldStart();
+        const w = openWindow();
+        w.type(query);
+        await w.modal.runSearch(query);
+        return showsOpened(w);
+    };
+
+    it('AND the query is blank THEN its rows say when each file was opened', () => {
+        expect(showsOpened(openWindow())).toBe(true);
+    });
+
+    it.each(['.md', 'opened-after:7d'])('AND the query is only filters (%s) THEN its rows say so too', async (query) => {
+        plugins.running(answers);
+        expect(await showsOpenedAfter(query)).toBe(true);
+    });
+
+    it('AND the results are ranked by a text THEN the rows do not', async () => {
+        expect(await showsOpenedAfter('one')).toBe(false);
+    });
 });
