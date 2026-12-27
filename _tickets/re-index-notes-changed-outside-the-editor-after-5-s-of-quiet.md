@@ -1,4 +1,5 @@
 ---
+replaced_by: [tid_2572_e]
 closed_iso: 2026-12-27T05:48:54Z
 id: tid_2497_e
 title: "Re-index notes changed outside the editor after 5 s of quiet"

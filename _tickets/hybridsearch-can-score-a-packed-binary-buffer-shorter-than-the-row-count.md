@@ -3,7 +3,7 @@ id: tid_2483_e
 title: "hybridSearch can score a packed binary buffer shorter than the row count"
 status: open
 deps: []
-links: []
+links: [tid_2575_e, tid_2495_e, tid_2376_e]
 created_iso: 2026-12-27T04:38:10Z
 status_updated_iso: 2026-12-27T04:38:10Z
 type: bug

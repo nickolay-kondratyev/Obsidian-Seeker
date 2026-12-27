@@ -3,7 +3,7 @@ id: tid_2376_e
 title: "Simple search still reads every note body when the word index is cold or the id has no inner part (ABC-123)"
 status: open
 deps: []
-links: []
+links: [tid_2575_e, tid_2483_e, tid_2495_e]
 created_iso: 2026-12-26T19:42:37Z
 status_updated_iso: 2026-12-26T19:42:37Z
 type: task

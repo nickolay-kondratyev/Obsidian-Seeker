@@ -3,7 +3,7 @@ id: tid_2495_e
 title: "Date-only searches take 5-7 s in the first minute after plugin load"
 status: open
 deps: []
-links: []
+links: [tid_2575_e, tid_2483_e, tid_2376_e]
 created_iso: 2026-12-27T05:28:06Z
 status_updated_iso: 2026-12-27T05:28:06Z
 type: bug

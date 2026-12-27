@@ -1,4 +1,5 @@
 ---
+replaced_by: [tid_2572_e]
 closed_iso: 2026-12-27T05:24:50Z
 id: tid_2492_e
 title: "Text filters: keep note text in memory, tokenize only likely chunks"
