@@ -453,8 +453,8 @@ export function browseOrder<T extends BrowseChunk>(chunks: T[], key: RecencyKeyC
     return keyed.map(k => k.c);
 }
 
-// Most-recent-ACTIVITY-first ordering for a query with a tag or `opened-after:`
-// (search.ts browseByTagOrOpenedAfter), instead of browseOrder's Recency date. `activityMs` is the
+// Most-recent-ACTIVITY-first ordering for a query with `opened-after:`, or a simple search
+// with a tag (search.ts simpleSearchOrder), instead of browseOrder's Recency date. `activityMs` is the
 // caller's per-path time: for `opened-after:`, query-parser's
 // openedAfterActivityMs (last-opened, or the later of opened/modified when
 // openedAfterIncludesModified is on); for a tag, the live file mtime.

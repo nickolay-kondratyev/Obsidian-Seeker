@@ -640,6 +640,20 @@ export function parseQuery(raw: string, ctx?: FilterContext): { cleanedQuery: st
     return { cleanedQuery, filters };
 }
 
+// A date filter at the end of the query whose date has no value yet, or only its first digits.
+const TRAILING_DATE_START_RE = /(?:^|\s)(?:opened-|created-)?(?:after|before):"?[\d-]*$/;
+
+/**
+ * True while the user is still typing the date of the last filter (`created-after:`).
+ * parseQuery reads that as plain text, which nobody means to search for. Any other
+ * value that is no date (`after:yesterday`) stays searchable text.
+ */
+export function endsInUnfinishedDateFilter(query: string, ctx: FilterContext): boolean {
+    // The parsed text too: in `f:"the day before:"` the ending is part of a complete filter.
+    return TRAILING_DATE_START_RE.test(query.trimEnd())
+        && TRAILING_DATE_START_RE.test(parseQuery(query, ctx).cleanedQuery);
+}
+
 // Prefills of the "Search: opened today" / "Search: opened in last 7 days"
 // commands (main.ts), like folderScopeQuery's `path:`: the modal activates the
 // token as a pill (queryDraftFromString in query-field.ts). Relative spans, so

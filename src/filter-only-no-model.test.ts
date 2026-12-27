@@ -31,7 +31,7 @@ describe('GIVEN an indexed vault with tag-bearing notes and the model cold', () 
         s.vault.write(OLD_TAG, `${TOKEN} old #action`, NOW_MS - 40 * ONE_DAY_MS);
         s.vault.write(UNTAGGED, `${TOKEN} plain`, NOW_MS - 1_000);
         await s.coldStart();
-        // Open times run OPPOSITE to mtimes: tag + opened-after must order by mtime.
+        // Open times run OPPOSITE to mtimes: the last opened lead.
         s.orch.setOpenHistory({
             lastOpenedMs: path =>
                 path === OLDER_TAG ? NOW_MS - 1_000
@@ -46,14 +46,14 @@ describe('GIVEN an indexed vault with tag-bearing notes and the model cold', () 
 
     it('WHEN searching only a tag THEN no query embed runs and results are unscored browse rows', async () => {
         const { results } = await s.orch.search('#action');
-        expect(results.map(r => r.note_path)).toEqual([RECENT_TAG, OLDER_TAG, OLD_TAG]);
+        expect(results.map(r => r.note_path)).toEqual([OLDER_TAG, RECENT_TAG, OLD_TAG]);
         expect(results.every(r => r.score === 0 && r.directMatch === undefined)).toBe(true);
         expect(s.embedder.embedCalls).toEqual([]);
     });
 
-    it('WHEN searching opened-after: with a tag THEN no query embed runs and live-mtime order applies', async () => {
+    it('WHEN searching opened-after: with a tag THEN no query embed runs and the last opened comes first', async () => {
         const { results } = await s.orch.search('opened-after:7d #action');
-        expect(results.map(r => r.note_path)).toEqual([RECENT_TAG, OLDER_TAG]);
+        expect(results.map(r => r.note_path)).toEqual([OLDER_TAG, RECENT_TAG]);
         expect(results.every(r => r.score === 0)).toBe(true);
         expect(s.embedder.embedCalls).toEqual([]);
     });

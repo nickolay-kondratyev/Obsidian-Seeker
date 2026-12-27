@@ -78,7 +78,7 @@ describe('GIVEN a cold model and an indexed vault with tagged notes', () => {
         s.vault.write(OLDER_TAG, `${TOKEN} older #action`, NOW_MS - 2 * ONE_DAY_MS);
         s.vault.write(UNTAGGED, `${TOKEN} untagged`, NOW_MS - 1_000);
         await s.coldStart();
-        // Open times run OPPOSITE to mtimes: tag + opened-after must order by mtime.
+        // Open times run OPPOSITE to mtimes: the last opened lead.
         s.orch.setOpenHistory({
             lastOpenedMs: path =>
                 path === OLDER_TAG ? NOW_MS - 1_000
@@ -99,12 +99,12 @@ describe('GIVEN a cold model and an indexed vault with tagged notes', () => {
         expect(ensureLoaded).not.toHaveBeenCalled();
         expect(h.statuses).toEqual([]);
         expect(h.rendered).toHaveLength(1);
-        expect(h.rendered[0].map(r => r.note_path)).toEqual([RECENT_TAG, OLDER_TAG]);
+        expect(h.rendered[0].map(r => r.note_path)).toEqual([OLDER_TAG, RECENT_TAG]);
         expect(h.rendered[0].every(r => r.score === 0)).toBe(true);
         expect(s.embedder.embedCalls).toEqual([]);
     });
 
-    it('WHEN runSearch gets opened-after: with a tag THEN the model is not loaded and live-mtime order is painted', async () => {
+    it('WHEN runSearch gets opened-after: with a tag THEN the model is not loaded and the last opened is painted first', async () => {
         const ensureLoaded = vi.fn(async () => {});
         const h = makeModal(ensureLoaded);
 
@@ -113,7 +113,7 @@ describe('GIVEN a cold model and an indexed vault with tagged notes', () => {
         expect(ensureLoaded).not.toHaveBeenCalled();
         expect(h.statuses).toEqual([]);
         expect(h.rendered).toHaveLength(1);
-        expect(h.rendered[0].map(r => r.note_path)).toEqual([RECENT_TAG, OLDER_TAG]);
+        expect(h.rendered[0].map(r => r.note_path)).toEqual([OLDER_TAG, RECENT_TAG]);
         expect(s.embedder.embedCalls).toEqual([]);
     });
 
@@ -132,7 +132,7 @@ describe('GIVEN a cold model and an indexed vault with tagged notes', () => {
         expect(ensureLoaded).toHaveBeenCalledTimes(1);
         expect(h.statuses).toHaveLength(statusCountAfterFailure);
         expect(h.rendered).toHaveLength(1);
-        expect(h.rendered[0].map(r => r.note_path)).toEqual([RECENT_TAG, OLDER_TAG]);
+        expect(h.rendered[0].map(r => r.note_path)).toEqual([OLDER_TAG, RECENT_TAG]);
         expect(s.embedder.embedCalls).toEqual([]);
     });
 

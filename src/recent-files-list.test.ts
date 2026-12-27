@@ -205,12 +205,12 @@ describe('GIVEN an indexed vault WHEN the query is only opened-after:', () => {
         expect(await opened('opened-after:7d')).toEqual([OPENED_IN_SEEKER]);
     });
 
-    it('AND there is a tag too THEN the last modified still comes first', async () => {
+    it('AND there is a tag too THEN the last visited still comes first', async () => {
         plugins.running(answers);
         s.vault.write(VISITED_NOW, '#t one', NOW_MS - 9 * DAY_MS);
         s.vault.write(VISITED_BEFORE, '#t two', NOW_MS - 8 * DAY_MS);
         await s.coldStart();
-        expect(await opened('#t opened-after:7d')).toEqual([VISITED_BEFORE, VISITED_NOW]);
+        expect(await opened('#t opened-after:7d')).toEqual([VISITED_NOW, VISITED_BEFORE]);
     });
 });
 

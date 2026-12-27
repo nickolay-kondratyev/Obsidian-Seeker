@@ -119,7 +119,7 @@ Run **Open similar notes** to open a side panel that follows the note you are re
 
 With an empty search box, Seeker lists your recent searches and, below them, the files you visited last. Files modified last fill the rest of the list. The note you are in is left out. The first file is selected, so `Enter` opens it. Until the vault is indexed, the window shows how to index it instead.
 
-For the visits, Seeker uses the [Visit History](https://community.obsidian.md/plugins/visit-history) plugin when it is installed and enabled. It counts visits by everyone who uses the vault, on all devices. Without it, Seeker uses its own record of the files you opened, and a small info icon in the search box explains how to get the plugin. Seeker waits at most one second for the plugin; when it answers later, the same icon says that visits can be missing from the list. The same visits decide what `opened-after:` finds, and the order when you type only filters without a tag (`parsing/`, `path:"Work/*"`, `after:7d`).
+For the visits, Seeker uses the [Visit History](https://community.obsidian.md/plugins/visit-history) plugin when it is installed and enabled. It counts visits by everyone who uses the vault, on all devices. Without it, Seeker uses its own record of the files you opened, and a small info icon in the search box explains how to get the plugin. Seeker waits at most one second for the plugin; when it answers later, the same icon says that visits can be missing from the list. The same visits decide what `opened-after:` finds, and the order when you type only filters (`#project`, `parsing/`, `after:7d`).
 
 ## Fast searches (no model)
 
@@ -127,13 +127,12 @@ Seeker uses its embedding model only when your words need it. These searches ski
 
 | You type | Example | What you get |
 |---|---|---|
-| Only tags, with or without other filters | `#project`, `#project #idea`, `#project .md` | Notes with any of the tags, most recently modified first |
-| Only other filters | `path:"Work/*"`, `opened-after:7d` | The matching notes, last visited first, then last modified (see [Before you type](#before-you-type)) |
+| Only filters and tags, in any mix | `#project`, `path:"Work/*"`, `created-after:2026-11-26 #project work/` | The matching notes, last visited first, then last modified (see [Before you type](#before-you-type)) |
 | Only an id, with **Simple search** turned on | `tid_724_e` | Exact matches, then mentions (see [Direct matches and simple search](#direct-matches-and-simple-search)) |
 
 Anything else uses the model. With a filter, the filter goes first and only the notes that pass it are ranked: `#project roadmap` ranks the `#project` notes for "roadmap". The one shortcut is an [exact file name](#exact-file-names): that file is listed at once, while the full search still runs.
 
-Tag searches appear as you type, even while Seeker is indexing; notes still being indexed join the list when that is done. A search that excludes or requires a word (`-draft`, `f:budget`) takes a moment longer, because Seeker has to read the note text.
+These filter searches appear as you type, even while Seeker is indexing; notes still being indexed join the list when that is done. A search that excludes or requires a word (`-draft`, `f:budget`) takes a moment longer, because Seeker has to read the note text.
 
 ## Filters
 
@@ -143,7 +142,7 @@ Or click (tap on mobile) the search icon at the left of the search box: it opens
 
 | Filter | Example | Meaning |
 |---|---|---|
-| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words list the notes right away, most recently modified first (see [Fast searches](#fast-searches-no-model)). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
+| Tag | `#project`, `#area/work` | Notes with the tag (nested tags included). Type several to get notes with any of them. Tags with no other words list the notes right away, last visited first (see [Fast searches](#fast-searches-no-model)). With other words, the search ranks only the tagged notes. Tags in frontmatter and in the note text both count. |
 | Folder | `path:"Work/*"` | Notes under a folder |
 | Folder word | `parsing/`, `projects/parsing/` | Only notes under that folder. See [Folder shortcuts and aliases](#folder-shortcuts-and-aliases). |
 | Property | `[status:draft]`, `[status:"done"]` | Frontmatter contains / exactly equals the value |

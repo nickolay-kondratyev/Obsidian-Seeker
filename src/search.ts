@@ -50,7 +50,7 @@ import { sourceRowsOf, scannedSourceRows, similarityQueries, rankSimilarNotes, t
 import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
-import { parseQuery, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
+import { parseQuery, endsInUnfinishedDateFilter, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
 import { termsRequiredByMention } from './mention-prefilter';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey, type DirectMatchRow } from './direct-match';
 import { filesNamed, leadingFileNameMatches } from './file-name-match';
@@ -463,10 +463,10 @@ export class SearchOrchestrator {
     }
 
     // Whether the query matches or sorts by the last-opened times: `opened-after:`, or
-    // only filters without a tag (browseFilterOnly).
+    // only filters (browseFilterOnly).
     private readsLastOpened(query: string): boolean {
         const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
-        return !!filters?.openedAfter || (cleanedQuery === '' && !filters?.tags);
+        return !!filters?.openedAfter || cleanedQuery === '';
     }
 
     // Release the off-thread scorer's Worker. Called from the plugin's onunload
@@ -3901,6 +3901,12 @@ export class SearchOrchestrator {
         return this.simpleSearchPlan(query, filterCtx, parsed) !== null;
     }
 
+    // True while the date of the query's last filter is still being typed: there is
+    // nothing to search for yet, so the modal must not start the model for it.
+    endsInUnfinishedDateFilter(query: string): boolean {
+        return endsInUnfinishedDateFilter(query, this.buildFilterContext());
+    }
+
     // What a query is for the timing metrics: which lane answers it first.
     queryKind(query: string): QueryKind {
         const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
@@ -3980,32 +3986,22 @@ export class SearchOrchestrator {
     }
 
     // Order of a filter-only query's browse (search() fast path), first rule wins:
-    //   1. any tag (`#project`, `#a #b`, other filter operators allowed, including
-    //      `opened-after:`) → newest LIVE file mtime first, independent of the
-    //      Recency key and of `opened-after:`: a tag is a collection the user is
-    //      working in, so the latest updates lead. Live, not indexed, mtime so
-    //      edits made outside Obsidian count at once.
-    //   2. `opened-after:` (no tag) → most-recently-opened (or, with
+    //   1. `opened-after:` → most-recently-opened (or, with
     //      openedAfterIncludesModified, modified) first: "what did I touch lately".
-    //   3. everything else (folder, path, date, property, file type, `is:`) → the blank
-    //      search box's order: last opened first, then last modified (live mtime).
+    //   2. everything else (tag, folder, path, date, property, file type, `is:`) → the
+    //      blank search box's order: last opened first, then last modified (live mtime).
     private browseFilterOnly(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] {
-        return this.browseByTagOrOpenedAfter(chunks, filters, filterCtx)
-            ?? browseByLastOpenedThenModified(chunks, path => this.recentFileAt(path, this.liveModifiedMs(path)));
+        if (filters?.openedAfter) return browseByLastActivity(chunks, path => openedAfterActivityMs(filterCtx, path));
+        return browseByLastOpenedThenModified(chunks, path => this.recentFileAt(path, this.liveModifiedMs(path)));
     }
 
-    // Order of a simple search's mentions and rest: rules 1 and 2 above, else the
-    // Recency date.
+    // Order of a simple search's mentions and rest: with a tag, last modified first (live
+    // mtime, so edits made outside Obsidian count at once); with `opened-after:`, last
+    // activity first; else the Recency date.
     private simpleSearchOrder(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] {
-        return this.browseByTagOrOpenedAfter(chunks, filters, filterCtx)
-            ?? browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
-    }
-
-    // Rules 1 and 2; null when the query has neither filter.
-    private browseByTagOrOpenedAfter(chunks: ChunkMeta[], filters: QueryFilters | null, filterCtx: FilterContext): ChunkMeta[] | null {
         if (filters?.tags) return browseByLastActivity(chunks, path => this.liveModifiedMs(path));
         if (filters?.openedAfter) return browseByLastActivity(chunks, path => openedAfterActivityMs(filterCtx, path));
-        return null;
+        return browseOrder(chunks, this.settings.recencyKey, this.settings.createdProp);
     }
 
     private recentFileAt(path: string, modifiedMs: number | undefined): RecentFile {
@@ -4036,7 +4032,7 @@ export class SearchOrchestrator {
     }
 
     // The file's CURRENT mtime from the vault, not the indexed one: an edit made
-    // outside Obsidian should count (for `opened-after:` and the tag browse order)
+    // outside Obsidian should count (for `opened-after:` and the browse order)
     // before the index catches up. undefined when the path is no longer a file.
     private liveModifiedMs(path: string): number | undefined {
         const file = this.app.vault.getAbstractFileByPath(path);
@@ -4181,12 +4177,12 @@ export class SearchOrchestrator {
     }
 
     // What the modal lists on the keystroke, ahead of the search: the notes of a
-    // tag-only query, the direct matches of a query with a rule word, else the exact
+    // filter-only query, the direct matches of a query with a rule word, else the exact
     // file-name matches. null = cannot be judged now.
     instantResults(query: string, topK = 10): ScoredChunk[] | null {
         const filterCtx = this.buildFilterContext();
         const { cleanedQuery, filters } = parseQuery(query, filterCtx);
-        if (cleanedQuery === '' && filters?.tags) return this.instantTagResults(filters, filterCtx, topK);
+        if (cleanedQuery === '' && filters) return this.instantBrowseResults(filters, filterCtx, topK);
         const keys = this.directMatchKeysOf(cleanedQuery);
         if (keys.length > 0) return this.instantDirectMatches(keys, filters, filterCtx, topK);
         return this.fileNameMatches(query);
@@ -4195,7 +4191,9 @@ export class SearchOrchestrator {
     // The instant results that needed a wait (cold frame, note text, last-opened times),
     // judged by every filter. search() lists the same rows first.
     async lateInstantResults(query: string, topK = 10): Promise<ScoredChunk[]> {
-        const { cleanedQuery, filters } = parseQuery(query, this.buildFilterContext());
+        const filterCtx = this.buildFilterContext();
+        const { cleanedQuery, filters } = parseQuery(query, filterCtx);
+        if (cleanedQuery === '' && filters) return this.lateBrowseResults(filters, filterCtx, topK);
         if (this.directMatchKeysOf(cleanedQuery).length === 0) return this.judgedFileNameMatches(query);
         if (filters?.openedAfter) await this.refreshOpenHistory();
         return (await this.directMatchResults(query, [])).slice(0, topK);
@@ -4206,7 +4204,7 @@ export class SearchOrchestrator {
     }
 
     // The direct matches search() pins, in the same order, without snippets (they need
-    // I/O). Reads the last frame even while a delta runs, like instantTagResults.
+    // I/O). Reads the last frame even while a delta runs, like instantBrowseResults.
     private instantDirectMatches(keys: DirectMatchKey[], filters: QueryFilters | null, filterCtx: FilterContext, topK: number): ScoredChunk[] | null {
         const frame = this.frameCache;
         if (!frame || (filters && filtersNeedNoteText(filters))) return null;
@@ -4217,16 +4215,42 @@ export class SearchOrchestrator {
             .map(({ chunk, key }) => ({ ...unscoredResult(chunk), directMatch: key }));
     }
 
-    // The rows search() gives a tag-only query, without snippets (they need I/O).
+    // The rows search() gives a filter-only query, without snippets (they need I/O).
     // Unlike currentFrame(), it reads the last frame even while a delta runs: that
     // delta may be embedding for a long time, and the frame is patched synchronously,
     // so it is never half-applied. Such rows can miss the notes being indexed; search()
     // adds them when the delta is done. Files deleted since are dropped here.
-    private instantTagResults(filters: QueryFilters, filterCtx: FilterContext, topK: number): ScoredChunk[] | null {
+    private instantBrowseResults(filters: QueryFilters, filterCtx: FilterContext, topK: number): ScoredChunk[] | null {
         const frame = this.frameCache;
         if (!frame || filtersNeedNoteText(filters)) return null;
         const mask = buildSelectionMask(frame.orderedChunks, frame.validRows, frame.tombstoneCount, compileMatcher(filters, filterCtx));
-        const matched = frame.orderedChunks.filter((c, i) => (!mask || mask[i]) && this.liveModifiedMs(c.note_path) !== undefined);
+        const rows = this.liveBrowseRows(frame.orderedChunks, mask, filters, filterCtx, topK);
+        // Before the first refresh the opens may not be read yet, so "none" is not final.
+        return filters.openedAfter && rows.length === 0 ? null : rows;
+    }
+
+    // The same rows when they need I/O (no frame in memory, note text, unread opens). A
+    // running delta is not waited for here either: with no frame, the stored chunks are read.
+    private async lateBrowseResults(filters: QueryFilters, filterCtx: FilterContext, topK: number): Promise<ScoredChunk[]> {
+        if (filters.openedAfter) await this.refreshOpenHistory();
+        const rows = this.frameCache ?? (this.coord.currentDelta ? await this.storedRows() : await this.ensureFrame());
+        if (!rows) return [];
+        // A delta can patch the frame while the note text is read: judge and list one snapshot.
+        const { orderedChunks, orderedIds, validRows, tombstoneCount } = rows;
+        const snapshot: SelectionRows = { orderedChunks: [...orderedChunks], orderedIds: [...orderedIds], validRows: [...validRows], tombstoneCount };
+        const mask = await this.querySelectionMask(snapshot, filters, filterCtx);
+        return this.liveBrowseRows(snapshot.orderedChunks, mask, filters, filterCtx, topK);
+    }
+
+    // Every stored chunk. A delta commits note by note, so each note is whole.
+    private async storedRows(): Promise<SelectionRows> {
+        const orderedChunks = await this.store.listAllMeta();
+        return { orderedChunks, orderedIds: orderedChunks.map(c => c.chunk_id), validRows: orderedChunks.map(() => true), tombstoneCount: 0 };
+    }
+
+    // browseRows of the selected chunks whose file still exists.
+    private liveBrowseRows(chunks: ChunkMeta[], mask: boolean[] | undefined, filters: QueryFilters, filterCtx: FilterContext, topK: number): ScoredChunk[] {
+        const matched = chunks.filter((c, i) => (!mask || mask[i]) && this.liveModifiedMs(c.note_path) !== undefined);
         return this.browseRows(matched, filters, filterCtx, topK);
     }
 
@@ -4575,8 +4599,7 @@ export class SearchOrchestrator {
         // ---- Filter-only fast path ------------------------------------
         // The query was nothing but operators (e.g. "#meetings", "path:X/*").
         // With no semantic/lexical text there is no relevance signal — this is
-        // a BROWSE, ordered by an explicit time-desc sort (browseFilterOnly:
-        // live mtime for tags, else last-opened), NOT the ranking
+        // a BROWSE, ordered by an explicit time-desc sort (browseFilterOnly), NOT the ranking
         // formula. It must stay independent of rank()/RankingConfig so ranking
         // changes can never park the ordering out from under it again (audit
         // 2026-06-09 §1). Scores are honest zeros: nothing is scored here.

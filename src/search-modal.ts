@@ -49,6 +49,7 @@ import { FILE_NAME_MATCH_LABEL, FILE_NAME_MATCH_TOOLTIP } from './file-name-matc
 
 // The line below file-name matches while the search runs.
 const SEARCHING_REST_STATUS = 'Searching the rest of your vault…';
+export const UNFINISHED_DATE_STATUS = 'Finish the date to search, for example 2026-11-26 or 7d (last 7 days).';
 
 // Search debounce. Mobile gets a longer window: the query embed runs on the
 // render thread (iframe = same event loop) and on iOS the stage-1 binary scan is
@@ -307,7 +308,7 @@ export class SeekerSearchModal extends Modal {
     // The currently displayed, ordered results — the array the keyboard model
     // indexes into via `selectedIndex`.
     private currentResults: ScoredChunk[] = [];
-    // The query of which only the instant results (file-name matches, or a tag-only
+    // The query of which only the instant results (file-name matches, or a filter-only
     // query's notes) are listed, its search still unanswered; else null. They answer
     // THAT query only, so scheduleSearch drops them when a new query has none.
     private partialResultsQuery: string | null = null;
@@ -926,7 +927,7 @@ export class SeekerSearchModal extends Modal {
         else this.timer = window.setTimeout(run, DEBOUNCE_MS);
     }
 
-    // The instant results (file-name or direct matches, or a tag-only query's notes) ahead of the
+    // The instant results (file-name or direct matches, or a filter-only query's notes) ahead of the
     // search. Not over the complete results of the same query (a trailing space re-emits
     // it): that would shrink the list to these rows and lose the row the user selected.
     private showEarlyResults(query: string, source: FirstRowsSource): boolean {
@@ -954,7 +955,7 @@ export class SeekerSearchModal extends Modal {
         return true;
     }
 
-    // File-name and direct matches that could not be judged on the keystroke: list them as
+    // Instant results that could not be judged on the keystroke: list them as
     // soon as they are, ahead of the model load and the search, which take longer.
     private async showLateInstantResults(query: string): Promise<void> {
         if (this.orchestrator.instantResults(query, MAX_RESULTS) !== null) return;
@@ -1005,6 +1006,12 @@ export class SeekerSearchModal extends Modal {
         // Simple-search view: the indicator and board suppression do not wait for
         // the search.
         this.syncSimpleSearchView(query);
+
+        // Half a filter is not a search for its text: the model would start for nothing.
+        if (this.orchestrator.endsInUnfinishedDateFilter(query)) {
+            this.renderStatus(UNFINISHED_DATE_STATUS);
+            return;
+        }
 
         // Model-free queries (filter-only browse, or a simple search for a
         // configured id) never wait for the model or fail because its load failed.

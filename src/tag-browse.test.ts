@@ -1,7 +1,8 @@
 // Tag-only queries through the REAL search path — tier-2 scenario (real
 // SearchOrchestrator + IndexStore on fake-indexeddb, FakeVault, deterministic
 // embedder), modelled on opened-filter.test.ts. A query with tags and no free
-// text is a BROWSE: notes carrying the tag(s), newest file-modified first, no
+// text is a BROWSE: notes carrying the tag(s), last opened first, then (nothing is
+// opened here unless a test says so) newest file-modified first, no
 // matter which date the Recency setting picks — so the fixture runs Recency on
 // `created` with created dates OPPOSITE to mtimes.
 
@@ -73,13 +74,13 @@ describe('GIVEN #project notes whose created dates run opposite to their modifie
         ]);
     });
 
-    it('WHEN a tag-only query also carries opened-after: THEN live modified order wins over last-opened', async () => {
+    it.each(['#project', '#project opened-after:7d'])('WHEN searching "%s" and notes were opened THEN the last opened come first', async query => {
         s.orch.setOpenHistory({
             lastOpenedMs: path => (path === MODIFIED_LONG_AGO ? NOW_MS - 1_000 : path === MODIFIED_LAST_WEEK ? NOW_MS - 2_000 : undefined),
             refresh: async () => {},
         });
-        expect(await notePaths('#project opened-after:7d')).toEqual([
-            MODIFIED_YESTERDAY_NESTED_TAG, MODIFIED_LAST_WEEK, MODIFIED_LONG_AGO,
+        expect(await notePaths(query)).toEqual([
+            MODIFIED_LONG_AGO, MODIFIED_LAST_WEEK, MODIFIED_YESTERDAY_NESTED_TAG,
         ]);
     });
 
