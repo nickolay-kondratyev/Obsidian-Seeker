@@ -161,6 +161,12 @@ Type a folder word ending in `/` to show only notes under that folder: `parsing/
 
 Under **Settings → Seeker → Folder aliases** you can map a short folder word to another folder. With `cth/` → `comm-to-human/`, typing `cth/` matches notes under both `cth/` and `comm-to-human/`. Aliases can point at other aliases. Typing the target folder (`comm-to-human/`) matches only that folder. Folder names with spaces cannot be typed as one word: add an alias for them (e.g. `dn/` → `Daily notes/`) or use `path:"Daily notes/*"`.
 
+### Search aliases
+
+Under **Settings → Seeker → Search aliases** you can give a short word a longer search text. With `cth` → `comm-to-human/`, type `cth` and press `Ctrl+Space`: the word is replaced by the `comm-to-human/` folder filter, shown as a removable pill. The search text can be any filter (`#project`, `f:budget`, `after:7d`), several of them, or plain words. Capitals in the alias don't matter. Without `Ctrl+Space`, the alias stays a normal search word.
+
+On a Mac, `Ctrl+Space` may be taken by the system to switch the keyboard language. Turn that shortcut off in the macOS keyboard settings to use it here.
+
 ## Exact file names
 
 Type the exact name of a file (`tmp` for `tmp.md`; capitals don't matter) and it is listed right away, marked **File name match**, while the rest of the search runs below it. It stays first when the other results arrive, so you can press Enter at once. This works even while the model loads or before the vault is indexed. It also works with filters; a note that is not indexed yet is then listed only if the filters are about its path, file type or last-opened time, because tags, properties, dates and words come from the index. It lists at most five files that share the name.

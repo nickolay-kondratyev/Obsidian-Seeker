@@ -29,6 +29,7 @@
 // "move caret to end". A naively controlled input would fight the caret.
 
 import { Platform, setIcon, setTooltip } from 'obsidian';
+import { searchAliasExpansion, type SearchAlias } from './search-alias';
 import type { SuggestEngine } from './suggest';
 import { parseDateMs } from './fusion';
 import { FILE_TYPE_FILTER_EXTENSIONS, IS_FOLDER_NOTE, IS_VALUES, parseNum, parseRelativeDateSpan, phraseForMatch, resolveRelativeDate, WORD_FILTER_ALIAS_SRC, type RelativeDateSpan } from './query-parser';
@@ -144,6 +145,8 @@ export interface PillQueryFieldCallbacks {
     // Does this tag bind to a real vault tag (exact or hierarchical parent)?
     // Drives the warn-pill state for a `tag:` that matches nothing.
     validateTag: (tag: string) => boolean;
+    // The user's search aliases, read on each Ctrl+Space.
+    searchAliases: () => readonly SearchAlias[];
 }
 
 // One row in the suggestion dropdown. An 'op' row completes the operator
@@ -481,6 +484,27 @@ export function queryDraftFromString(raw: string, nowMs: number): { text: string
     return { text: rest.join(' '), tokens };
 }
 
+// Replace the alias word that ends at `caret` with its search text: filters in it
+// become pills, other words take the alias's place in the text. Null when the caret
+// is not at the end of an alias word (the caller then leaves everything as it is).
+export function applySearchAlias(
+    draft: QueryDraft, caret: number, aliases: readonly SearchAlias[], nowMs: number,
+): { text: string; tokens: PillToken[]; caret: number } | null {
+    const before = draft.text.slice(0, caret);
+    const after = draft.text.slice(caret);
+    if (/^\S/.test(after)) return null; // inside a longer word
+    const word = (before.match(/(\S*)$/)?.[1]) ?? '';
+    const expansion = searchAliasExpansion(word, aliases);
+    if (expansion === null) return null;
+    const expanded = queryDraftFromString(expansion, nowMs);
+    const head = before.slice(0, before.length - word.length) + expanded.text;
+    return {
+        text: head + after,
+        tokens: expanded.tokens.reduce<PillToken[]>((all, t) => withPill(all, t), [...draft.tokens]),
+        caret: head.length,
+    };
+}
+
 // The editable's text once the partial that produced an `op` pill is stripped.
 // For `prop` the partial is the open `[key:value…` block, whose value can hold
 // spaces (`[place: New York`), so the `\S*$` last-token rule (right for the
@@ -502,6 +526,16 @@ function caretToEnd(el: HTMLElement): void {
     if (!s) return;
     s.removeAllRanges();
     s.addRange(r);
+}
+
+// Put the caret `offset` characters into the editable, which holds one text node
+// right after its textContent was assigned (none when that text was empty).
+function caretToOffset(el: HTMLElement, offset: number): void {
+    if (!el.firstChild) {
+        caretToEnd(el);
+        return;
+    }
+    activeWindow.getSelection()?.collapse(el.firstChild, offset);
 }
 
 // Drop the caret at the very START of the editable (just past the last pill).
@@ -1043,6 +1077,20 @@ export class PillQueryField {
         this.refresh();
     }
 
+    // Ctrl+Space: false when no alias word ends at the caret.
+    private expandSearchAlias(): boolean {
+        const before = textBeforeCaret(this.editEl);
+        if (before === null) return false;
+        const next = applySearchAlias({ text: this.readText(), tokens: this.tokens }, before.length, this.cb.searchAliases(), Date.now());
+        if (next === null) return false;
+        this.editEl.textContent = next.text;
+        caretToOffset(this.editEl, next.caret);
+        this.tokens = next.tokens;
+        this.renderPills();
+        this.refresh();
+        return true;
+    }
+
     private removeToken(i: number): void {
         const token = this.tokens[i];
         this.endPillEdit(); // may itself drop a pill, so find the index again
@@ -1342,6 +1390,10 @@ export class PillQueryField {
             }
             e.preventDefault();
             this.cb.onSubmit(accel);
+            return;
+        }
+        if (e.key === ' ' && e.ctrlKey && this.expandSearchAlias()) {
+            e.preventDefault();
             return;
         }
         if (e.key === ' ') {

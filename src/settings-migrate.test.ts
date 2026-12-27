@@ -531,6 +531,18 @@ describe('settingsFromPersisted — folderAliases', () => {
     });
 });
 
+describe('settingsFromPersisted — searchAliases', () => {
+    it('GIVEN a data.json without the key THEN defaults to an empty list', () => {
+        expect(settingsFromPersisted({}).searchAliases).toEqual([]);
+    });
+
+    it('GIVEN malformed rows THEN keeps only string pairs, in-progress blanks included', () => {
+        const raw = [{ alias: 'cth', expansion: 'comm-to-human/' }, { alias: '', expansion: '' }, { alias: 1, expansion: 'x' }, null];
+        expect(settingsFromPersisted({ searchAliases: raw as unknown as SeekerSettings['searchAliases'] }).searchAliases)
+            .toEqual([{ alias: 'cth', expansion: 'comm-to-human/' }, { alias: '', expansion: '' }]);
+    });
+});
+
 describe('attentionMarkers — the shape rules (new key, no migration clause)', () => {
     it('gives an install that never saved shapes the default rules', () => {
         expect(settingsFromPersisted({ settingsRev: 12 }).attentionMarkers).toEqual(DEFAULT_ATTENTION_MARKERS);

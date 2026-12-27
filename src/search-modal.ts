@@ -526,6 +526,7 @@ export class SeekerSearchModal extends Modal {
                 else this.app.keymap.popScope(escapeScope);
             },
             validateTag: tag => this.tagBinds(tag),
+            searchAliases: () => this.settings.searchAliases,
         }, dateFieldLabel);
         this.field.focus();
 

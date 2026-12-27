@@ -2314,12 +2314,15 @@
 
 /* Settings → Folder aliases: intro + the row's plain-language error under its two
    inputs; empty (no height) when the row is valid. */
+.seeker-settings .seeker-search-alias-intro,
 .seeker-settings .seeker-folder-alias-intro {
     margin-bottom: var(--size-4-2);
 }
+.seeker-settings .seeker-search-alias-error,
 .seeker-settings .seeker-folder-alias-error {
     color: var(--text-error);
 }
+.seeker-settings .seeker-search-alias-error:empty,
 .seeker-settings .seeker-folder-alias-error:empty {
     display: none;
 }

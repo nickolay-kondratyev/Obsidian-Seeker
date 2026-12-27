@@ -1736,6 +1736,43 @@ async function blockSearch(): Promise<() => Promise<void>> {
 	}, PLUGIN_ID);
 }
 
+test("e7b. search aliases: an alias added in the settings expands into a filter pill on Ctrl+Space", async ({}, testInfo) => {
+	const folder = path.posix.dirname(FOLDER_NOTE_NOTES.folderNote);
+	const rows = page.locator(".seeker-search-alias");
+	// GIVEN an alias added in the settings
+	await openSettingsTab();
+	try {
+		await page.getByRole("button", { name: "Add search alias" }).click();
+		await rows.locator("input").nth(0).fill("efn");
+		await rows.locator("input").nth(1).fill(`${folder}/`);
+		await expect(() => rows.scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass();
+		await page.screenshot({ path: testInfo.outputPath("settings-search-aliases.png") });
+	} finally {
+		await closeSettings();
+	}
+	await openModal();
+	try {
+		// WHEN it is typed between two words and Ctrl+Space is pressed with the caret after it
+		await page.keyboard.type("one efn two");
+		for (let i = 0; i < " two".length; i++) await page.keyboard.press("ArrowLeft");
+		await page.keyboard.press("Control+Space");
+		// THEN it is a folder pill and typing goes on where the alias was
+		await expect(page.locator(".seeker-pill-folder")).toContainText(folder);
+		await page.keyboard.type("x");
+		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("one x two");
+		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("search-alias-expanded.png") });
+	} finally {
+		await closeModal();
+	}
+	await openSettingsTab();
+	try {
+		await rows.locator(".extra-setting-button").click();
+		await expect(rows).toHaveCount(0);
+	} finally {
+		await closeSettings();
+	}
+});
+
 test("e8. file-name match: while the search still runs, the note is listed with its label below a typed filter pill", async ({}, testInfo) => {
 	// GIVEN a note named "tmp", and a search that cannot finish until released
 	await createAndIndexNote(FILE_NAME_NOTE_PATH, "Scratch space for garden ideas and shopping lists, cleared every week.\n");

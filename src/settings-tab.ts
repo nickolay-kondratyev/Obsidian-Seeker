@@ -22,6 +22,7 @@ import type { AltOpenLocation, SidecarIndexLocation, ModelOverride, Pooling, Dty
 import { DEFAULT_ARCHIVE_FOLDER_NAME, DEFAULT_SETTINGS, MATCH_STRENGTH_MIN_NOTES } from './types';
 import { directMatchRuleError, type DirectMatchRule } from './direct-match';
 import { folderAliasError, type FolderAlias } from './folder-filter';
+import { searchAliasErrors, type SearchAlias } from './search-alias';
 import {
     getBackendOverride, setBackendOverride, isWebgpuDemoted, clearWebgpuDemoted, getResolvedBackend, isMobilePlatform,
     type BackendChoice,
@@ -239,6 +240,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         this.renderIndex(containerEl);
         this.renderRelevance(containerEl);
         this.renderDirectMatches(containerEl);
+        this.renderSearchAliases(containerEl);
         this.renderFolderAliases(containerEl);
         this.renderDisplay(containerEl);
         this.shapes.render(containerEl.createDiv());
@@ -908,6 +910,56 @@ export class SeekerSettingTab extends PluginSettingTab {
             .setDesc(this.s.directMatchRules.length === 0 ? 'No rules. Search shows ranked results only.' : '')
             .addButton(b => b.setButtonText('Add rule').onClick(async () => {
                 this.s.directMatchRules = [...this.s.directMatchRules, { pattern: '', field: '', simpleSearch: false }];
+                await this.save();
+                this.rerender();
+            }));
+    }
+
+    // ---- Search aliases ------------------------------------------------------------
+    // One row per alias (search-alias.ts). Same saving rules as the folder aliases
+    // below; every row's error is repainted on an edit, because two rows can clash.
+    private renderSearchAliases(containerEl: HTMLElement): void {
+        new Setting(containerEl).setName('Search aliases').setHeading();
+        containerEl.createDiv({
+            cls: 'setting-item-description seeker-search-alias-intro',
+            text: 'Type an alias in the search box and press Ctrl+Space to replace it with its search text. Filters in that text become active: with cth → comm-to-human/, typing cth and Ctrl+Space shows only notes in the comm-to-human folder. Any filter works, for example #project, f:budget or after:7d, and so do plain words.',
+        });
+
+        const errorEls: HTMLElement[] = [];
+        const showErrors = () => {
+            const errors = searchAliasErrors(this.s.searchAliases);
+            errorEls.forEach((el, i) => el.setText(errors[i] ?? ''));
+        };
+        this.s.searchAliases.forEach((saved, index) => {
+            // The name labels the two inputs: once filled, their placeholders are gone.
+            const row = new Setting(containerEl).setClass('seeker-search-alias').setName('Alias → search text');
+            errorEls.push(row.descEl.createDiv({ cls: 'seeker-search-alias-error' }));
+            const update = async (patch: Partial<SearchAlias>) => {
+                this.s.searchAliases = this.s.searchAliases.map((r, i) => (i === index ? { ...r, ...patch } : r));
+                showErrors();
+                await this.save();
+            };
+            row.addText(t => {
+                t.setPlaceholder('Alias, e.g. cth').setValue(saved.alias).onChange(v => update({ alias: v }));
+                t.inputEl.setAttr('aria-label', 'Search alias');
+            });
+            row.addText(t => {
+                t.setPlaceholder('Search text, e.g. comm-to-human/').setValue(saved.expansion).onChange(v => update({ expansion: v }));
+                t.inputEl.setAttr('aria-label', 'Search text the alias becomes');
+            });
+            row.addExtraButton(b => b.setIcon('trash-2').setTooltip('Remove this alias').onClick(async () => {
+                this.s.searchAliases = this.s.searchAliases.filter((_, i) => i !== index);
+                // Before the save: until the rows are redrawn, their indexes are stale.
+                this.rerender();
+                await this.save();
+            }));
+        });
+        showErrors();
+
+        new Setting(containerEl)
+            .setDesc(this.s.searchAliases.length === 0 ? 'No search aliases.' : '')
+            .addButton(b => b.setButtonText('Add search alias').onClick(async () => {
+                this.s.searchAliases = [...this.s.searchAliases, { alias: '', expansion: '' }];
                 await this.save();
                 this.rerender();
             }));
