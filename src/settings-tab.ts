@@ -14,6 +14,7 @@
 // are now silent defaults and deliberately NOT surfaced — see DEFAULT_SETTINGS + the
 // rev-5 migration in types.ts/main.ts.
 
+import { mayUseModel } from './semantic-search';
 import { App, PluginSettingTab, Setting, Notice, setIcon } from 'obsidian';
 import type { ButtonComponent, DropdownComponent } from 'obsidian';
 import type SeekerPlugin from './main';
@@ -1123,6 +1124,13 @@ export class SeekerSettingTab extends PluginSettingTab {
     private renderModel(containerEl: HTMLElement): void {
         new Setting(containerEl).setName('Model & performance').setHeading();
 
+        new Setting(containerEl)
+            .setName('Semantic search')
+            .setDesc('Find notes by meaning, not only by text. Off: Seeker never loads the embedding model, results are ranked by text, title and recency, and similar notes are not available. The switch in the search window is the same setting.')
+            .addToggle(t => t.setValue(this.s.semanticSearch).onChange(on => {
+                void this.plugin.setSemanticSearch(on).finally(() => this.rerender());
+            }));
+
         // Compute backend — PER-DEVICE (localStorage), never synced. Auto / Force CPU /
         // Force WebGPU map to the platform.ts override values auto / wasm / webgpu.
         const computeLabel: Record<BackendChoice, string> = { auto: 'Auto', wasm: 'Force CPU', webgpu: 'Force WebGPU' };
@@ -1183,7 +1191,9 @@ export class SeekerSettingTab extends PluginSettingTab {
             const sizeText = modelMB != null ? `${Math.round(modelMB)} MB` : 'size unknown';
             desc.createSpan({ text: `Downloaded · ${sizeText}` });
         } else {
-            desc.createSpan({ text: 'Not downloaded · the first search downloads the model' });
+            desc.createSpan({ text: mayUseModel(this.s)
+                ? 'Not downloaded · the first search downloads the model'
+                : 'Not downloaded · not needed while semantic search is off' });
         }
         // Model id + dim + pooling on its own line below the status (a block div, not an
         // inline span) so the long repo name no longer wraps mid-sentence. "(custom)" marks
@@ -1209,7 +1219,7 @@ export class SeekerSettingTab extends PluginSettingTab {
             } else {
                 row.addButton(b => b.setButtonText('Delete').setWarning().onClick(() => { this.modelDeleteConfirm = true; this.rerender(); }));
             }
-        } else {
+        } else if (mayUseModel(this.s)) {
             row.addButton(b => b.setButtonText('Download now').setCta().onClick(() => this.downloadModel()));
         }
 

@@ -572,6 +572,11 @@ export interface SeekerSettings {
     // (archiveFolderNameKey in search.ts), so blank means "exclude nothing".
     archiveFolderName: string;
 
+    // Semantic (meaning-based) search. OFF = the embedding model is never loaded or
+    // called (mayUseModel in semantic-search.ts): searches rank by text, title and
+    // recency, and changed notes are indexed for text only until it is ON again.
+    semanticSearch: boolean;
+
     // Whether `opened-after:D` also keeps notes whose file modified time is at/after
     // D, even if never opened in Obsidian. Covers notes another person or tool
     // creates/edits outside Obsidian (git pull, sync, scripts). ON (default). Read
@@ -863,6 +868,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     honorIgnoredFolders: true, // Archive et al. are soft-deletes by default
     excludeArchiveFolders: false, // OFF: opt-in skip of notes under any archiveFolderName folder. New key, no migration: settingsFromPersisted backfills
     archiveFolderName: DEFAULT_ARCHIVE_FOLDER_NAME, // the folder name excludeArchiveFolders skips; user-editable. New key, no migration: settingsFromPersisted backfills
+    semanticSearch: true,      // ON: the plugin's historical behavior. New key, no migration: settingsFromPersisted backfills
     openedAfterIncludesModified: true, // ON: opened-after: also keeps notes modified in range (edits made outside Obsidian). New key, no migration: settingsFromPersisted backfills
     indexBases: true,          // ON: index .base files (Obsidian Bases) as synthetic docs; preserves the feature's unconditional pre-toggle behavior
     indexCanvases: true,       // ON: index .canvas files (Obsidian Canvas) as synthetic docs (plan decision Q5, docs/canvas-search-plan.md)
@@ -1034,6 +1040,7 @@ export function settingsFromPersisted(raw: Partial<SeekerSettings>): SeekerSetti
     settings.customSearchCommands = customSearchCommandsFromPersisted(raw.customSearchCommands);
     settings.folderAliases = folderAliasesFromPersisted(raw.folderAliases);
     settings.searchAliases = searchAliasesFromPersisted(raw.searchAliases);
+    settings.semanticSearch = raw.semanticSearch !== false;
     // A hand-edited non-string would crash the indexer's path check (.trim()).
     settings.archiveFolderName = typeof raw.archiveFolderName === 'string' ? raw.archiveFolderName : DEFAULT_ARCHIVE_FOLDER_NAME;
     return settings;

@@ -461,6 +461,42 @@ test("e9. blank search box: lists files at once, the icon explains Visit History
 	}
 });
 
+test("e10. semantic switch: mouse and keyboard turn semantic search off and on, and the query runs again", async ({}, testInfo) => {
+	const shot = (name: string) => page.screenshot({ path: testInfo.outputPath(`${name}.png`), animations: "disabled" });
+	const semanticSwitch = page.getByRole("switch", { name: "Semantic search" });
+	const runtime = page.locator("#seeker-runtime-iframe");
+	const text = "bluetooth";
+	await openModal();
+	try {
+		await page.keyboard.type(text);
+		await waitForResults();
+		await expect(semanticSwitch).toHaveAttribute("aria-checked", "true");
+		const rowsWithMeaning = (await resultTitles()).length;
+		await shot("semantic-on");
+		// WHEN it is clicked THEN it is off, the model is gone, fewer notes match, and typing goes on
+		await semanticSwitch.click();
+		await expect(semanticSwitch).toHaveAttribute("aria-checked", "false");
+		await expect(runtime).toHaveCount(0);
+		await expect.poll(async () => (await resultTitles()).length).toBeLessThan(rowsWithMeaning);
+		expect(await isQueryFieldFocused()).toBe(true);
+		await page.mouse.move(600, 20);
+		await shot("semantic-off");
+		// WHEN the window opens again THEN it is still off
+		await closeSearchWindow();
+		await openModal();
+		await expect(semanticSwitch).toHaveAttribute("aria-checked", "false");
+		// WHEN it is reached with the keyboard THEN Space turns it on, and the shortcut turns it off
+		await semanticSwitch.focus();
+		await page.keyboard.press("Space");
+		await expect(semanticSwitch).toHaveAttribute("aria-checked", "true");
+		await page.keyboard.press("ControlOrMeta+s");
+		await expect(semanticSwitch).toHaveAttribute("aria-checked", "false");
+	} finally {
+		if ((await semanticSwitch.getAttribute("aria-checked").catch(() => null)) === "false") await semanticSwitch.click();
+		await closeSearchWindow();
+	}
+});
+
 /** `filterMenuRows` in `src/query-field.ts`: the row that commits `is:folder-note`. */
 const FOLDER_NOTES_ONLY_ROW = "Folder notes only";
 

@@ -6,6 +6,7 @@ import type { TFile } from 'obsidian';
 import { Scenario, FakeVault, encodeImage, fakeOcrEngine } from './scenario';
 import SeekerPlugin from '../main';
 import type { OpenHistoryStore } from '../open-history';
+import type { SeekerSettings } from '../types';
 
 const INDEX_DIR = 'idx';
 const T_INDEXED = 1000;
@@ -43,9 +44,13 @@ class EventWorkspace extends Emitter {
     readonly layoutReady = true;
     onLayoutReady(cb: () => void): void { cb(); }
     getActiveFile(): TFile | null { return this.active; }
+    getLeavesOfType(): never[] { return []; }
 }
 
 interface PluginInternals {
+    settings: SeekerSettings;
+    setSemanticSearch(on: boolean): Promise<void>;
+    saveSettings(): Promise<void>;
     store: unknown;
     orchestrator: unknown;
     embedder: unknown;
@@ -88,6 +93,7 @@ export class LiveSession {
         vi.stubGlobal('activeDocument', { hidden: false });
         const app = { vault: this.vault, workspace: this.workspace };
         const plugin = new SeekerPlugin(app as never, { id: 'seeker' } as never) as unknown as PluginInternals;
+        plugin.settings = this.scenario.settings;
         plugin.store = this.scenario.store;
         plugin.orchestrator = this.scenario.orch;
         plugin.embedder = this.scenario.embedder;

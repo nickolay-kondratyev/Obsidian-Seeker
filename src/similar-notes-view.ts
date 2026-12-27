@@ -16,6 +16,7 @@
 // false for a collapsed sidebar, a tab behind another, or a detached leaf.
 
 import { ItemView, TFile, type WorkspaceLeaf } from 'obsidian';
+import { mayUseModel } from './semantic-search';
 import type { ScoredChunk, SeekerSettings } from './types';
 import type { SearchOrchestrator } from './search';
 import type { SeekerLogger } from './logger';
@@ -54,6 +55,7 @@ export const SIMILAR_NOTES_MESSAGES: Readonly<Record<Exclude<SimilarNotesState['
     'no-index': 'Your vault isn’t indexed yet. Index it in Seeker settings to see similar notes.',
     'not-indexed': 'This note isn’t indexed yet. Seeker picks it up on its next index update.',
     'none-similar': 'No similar notes found.',
+    'semantic-off': 'Semantic search is off. Turn it on in the search window to see similar notes.',
     error: 'Couldn’t load similar notes.',
 };
 
@@ -92,6 +94,7 @@ export class SimilarNotesView extends ItemView {
             similarNotes: (notePath, mode) => deps.orchestrator.similarNotes(notePath, mode, SIMILAR_NOTES_TOP_K),
             emptyReason: notePath => this.emptyReason(notePath),
             mode: () => deps.settings.similarNotesMode,
+            semanticSearch: () => mayUseModel(deps.settings),
             render: state => this.render(state),
             schedule: (fn, ms) => {
                 const win = this.containerEl.win;
@@ -133,6 +136,8 @@ export class SimilarNotesView extends ItemView {
         this.controller.setActiveNote(ws.getActiveFile()?.path ?? null);
         this.refreshVisibility();
     }
+
+    semanticSearchChanged(): void { this.controller.semanticSearchChanged(); }
 
     async onClose(): Promise<void> {
         this.unsubscribeIndexChanged?.();

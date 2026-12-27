@@ -18,6 +18,7 @@
 import type { Device, RequestedDevice, Dtype, Pooling, LoadEntry, InitEntry } from './types';
 import { snapshotMemory, memoryDelta, LOG_SCHEMA_VERSION } from './types';
 import type { ModelLoadSpec } from './model-registry';
+import { SemanticSearchOffError } from './semantic-search';
 import { resolveBackendReason, REASON_SLOW_WARMUP, WEBGPU_SLOW_PROBE_MS } from './gpu-adapter';
 import {
     IframeRunner,
@@ -126,6 +127,21 @@ declare const __PLUGIN_VERSION__: string;
 export const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ !== 'undefined' ? __PLUGIN_VERSION__ : '0.0.0';
 
 export class LocalEmbedder {
+    // `mayUse` = is the embedding model allowed right now (mayUseModel in semantic-search.ts).
+    // While it says no, nothing here starts the runtime, downloads, loads or calls the model.
+    constructor(private readonly mayUse: () => boolean = () => true) {}
+
+    private assertMayUse(): void {
+        if (!this.mayUse()) throw new SemanticSearchOffError();
+    }
+
+    // Bumped by teardown(), so a load that was in flight cannot finish on the runtime that
+    // replaced its own.
+    private teardowns = 0;
+    private assertNotTornDownSince(teardowns: number): void {
+        if (this.teardowns !== teardowns) throw Object.assign(new Error('Embedder was torn down.'), { code: 'DISPOSED' });
+    }
+
     private runner = new IframeRunner();
     private _device: Device = 'wasm';
     private _dtype: Dtype = 'q4';
@@ -215,15 +231,17 @@ export class LocalEmbedder {
     // returns {ready:false,error} rather than throwing) so the next caller retries
     // a fresh build — mirrors ensureModelLoaded's `modelLoadPromise = null` idiom.
     init(): Promise<InitEntry> {
+        if (!this.mayUse()) return Promise.reject(new SemanticSearchOffError());
         if (this._initPromise) return this._initPromise;
+        const teardowns = this.teardowns;
         const p = (async (): Promise<InitEntry> => {
             const r = await this.runner.init();
-            if (!r.ready) this._initPromise = null;   // don't pin a dead iframe — allow retry
+            if (!r.ready && this.teardowns === teardowns) this._initPromise = null;   // don't pin a dead iframe — allow retry
             return this.toInitEntry(r);
         })().catch((e) => {
             // runner.init() swallows build errors today, but if that ever changes
             // don't leave a rejected promise pinned in the memo.
-            this._initPromise = null;
+            if (this.teardowns === teardowns) this._initPromise = null;
             throw e;
         });
         this._initPromise = p;
@@ -234,14 +252,16 @@ export class LocalEmbedder {
     // concurrent callers onto one in-flight load, then clears the latch so a
     // later model switch loads fresh (load is not idempotent across models).
     async load(spec: ModelLoadSpec, requested: RequestedDevice): Promise<LoadEntry> {
+        this.assertMayUse();
         if (this._loadPromise) return this._loadPromise;
         const p = this.loadImpl(spec, requested);
         this._loadPromise = p;
         try { return await p; }
-        finally { this._loadPromise = null; }
+        finally { if (this._loadPromise === p) this._loadPromise = null; }
     }
 
     private async loadImpl(spec: ModelLoadSpec, requested: RequestedDevice): Promise<LoadEntry> {
+        const teardowns = this.teardowns;
         // Self-sufficient: ensure the iframe is up before any RPC. With onload no
         // longer awaiting init(), a load() triggered by an early search coalesces
         // onto the same memoized init here instead of hitting runner.send()'s
@@ -252,6 +272,7 @@ export class LocalEmbedder {
             throw new Error(`iframe init failed: ${initEntry.error ?? 'unknown'}`);
         }
         const memBefore = await snapshotMemory();
+        this.assertNotTornDownSince(teardowns);
         const start = performance.now();
 
         // Warmup-skip fingerprint. If a previous successful WebGPU load
@@ -289,6 +310,7 @@ export class LocalEmbedder {
 
         const coldStartMs = parseFloat((performance.now() - start).toFixed(2));
         const memAfter = await snapshotMemory();
+        this.assertNotTornDownSince(teardowns);
 
         this._device = result.device;
         this._dtype = result.dtype;
@@ -406,6 +428,7 @@ export class LocalEmbedder {
     }
 
     async embed(text: string): Promise<EmbedTimed> {
+        this.assertMayUse();
         if (!this._loaded) {
             // A load()/recycle() is in flight (they share _loadPromise — see
             // recycle()) — e.g. a query fired while the indexer's SafeInt-overflow
@@ -454,6 +477,8 @@ export class LocalEmbedder {
     // fires only once per ~2100 chunks. Replays the last load() args; leaves
     // _loaded true on success, false (and throws) if the rebuild fails.
     async recycle(): Promise<void> {
+        this.assertMayUse();
+        const teardowns = this.teardowns;
         this._loaded = false;
         this.runner.dispose();
         // Set the rebuild promise into the init memo BEFORE the first await so a
@@ -465,7 +490,7 @@ export class LocalEmbedder {
         const rebuild = (async (): Promise<InitEntry> => {
             const init = await this.runner.init();
             if (!init.ready) {
-                this._initPromise = null;   // don't pin a dead iframe — allow retry
+                if (this.teardowns === teardowns) this._initPromise = null;   // don't pin a dead iframe — allow retry
                 throw new Error(`recycle: iframe rebuild failed: ${init.error}`);
             }
             return this.toInitEntry(init);
@@ -502,16 +527,17 @@ export class LocalEmbedder {
             // init() succeeded but load() failed: without this the memo pins a
             // resolved "ready" entry pointing at an iframe whose model never
             // loaded, so the next init() short-circuits to a false-ready.
-            this._initPromise = null;
+            if (this.teardowns === teardowns) this._initPromise = null;
             throw e;
         } finally {
-            this._loadPromise = null;
+            if (this._loadPromise === p) this._loadPromise = null;
         }
     }
 
     // bucket: explicit seq rung from token-exact routing (selectIndexBucket).
     // Optional only for back-compat; the indexer always passes it.
     async embedBatch(texts: string[], bucket?: number): Promise<EmbedBatchTimed> {
+        this.assertMayUse();
         if (!this._loaded) throw new Error('Model not loaded.');
         const r = await this.runner.embedBatch(texts, bucket);
         return { vectors: r.vectors, iframeLatencyMs: r.latencyMs };
@@ -522,6 +548,7 @@ export class LocalEmbedder {
     // session involvement, so no recycle interplay. Feeds token-budget
     // enforcement + bucket routing in search.ts.
     async tokenCounts(texts: string[]): Promise<number[]> {
+        this.assertMayUse();
         if (!this._loaded && !this._tokenizerLoaded) throw new Error('Neither model nor tokenizer loaded.');
         return this.runner.tokenCounts(texts);
     }
@@ -533,19 +560,24 @@ export class LocalEmbedder {
     // it exists to avoid on mobile. Cheap and idempotent.
     private _tokenizerLoaded = false;
     async ensureTokenizer(spec: Pick<ModelLoadSpec, 'repo' | 'revision'>): Promise<void> {
+        this.assertMayUse();
         if (this._loaded || this._tokenizerLoaded) return;
+        const teardowns = this.teardowns;
         await this.runner.loadTokenizer(spec.repo, spec.revision);
+        this.assertNotTornDownSince(teardowns);
         this._tokenizerLoaded = true;
     }
 
     // Capability probe — see iframe-runner.ts. Exposed here so callers
     // don't have to reach into the private runner field.
-    appLocalFetch(url: string): Promise<AppLocalFetchResult> {
+    async appLocalFetch(url: string): Promise<AppLocalFetchResult> {
+        this.assertMayUse();
         return this.runner.appLocalFetch(url);
     }
 
     // Diagnostic — runtime wall-time decomposition. See IframeRunner.profile.
     async profile(batchSizes: number[], seqBuckets: number[], reps: number): Promise<RawProfile> {
+        this.assertMayUse();
         if (!this._loaded) throw new Error('Model not loaded.');
         return this.runner.profile(batchSizes, seqBuckets, reps);
     }
@@ -557,6 +589,7 @@ export class LocalEmbedder {
     }
 
     teardown(): void {
+        this.teardowns++;
         this._loaded = false;
         // The tokenizer lives in the disposed iframe; the fresh runner has none.
         // Without this reset, ensureTokenizer() short-circuits forever and every

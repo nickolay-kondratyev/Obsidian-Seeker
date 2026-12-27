@@ -67,3 +67,13 @@ export function dequantizeInt8(q: Int8Array, s: number): Float32Array {
     for (let i = 0; i < dim; i++) out[i] = q[i] * s;
     return out;
 }
+
+// The rerank tier of a chunk indexed for text only (semantic search OFF): scale 0. Every
+// real vector is unit-length, so quantizeInt8 never gives it a zero scale.
+export function missingQuantVec(dim: number): QuantVec {
+    return { q: new Int8Array(dim), s: 0 };
+}
+
+export function isMissingVector(vec: Pick<QuantVec, 's'>): boolean {
+    return vec.s === 0;
+}

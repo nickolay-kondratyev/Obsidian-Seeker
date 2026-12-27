@@ -1181,6 +1181,78 @@
 }
 .seeker-mobile .seeker-index-banner-btn { width: 100%; }
 
+/* Semantic search switch (semantic-switch.ts), at the end of the query row. ON is told by
+   the thumb's place, the fill and the text color together, never by color alone. */
+.seeker-modal .seeker-semantic {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    /* One text line high, like the search glyph. */
+    height: 24px;
+    padding: 0 4px;
+    border: none;
+    border-radius: var(--radius-s, 4px);
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1;
+    cursor: var(--cursor, pointer);
+}
+.seeker-modal .seeker-semantic:hover {
+    background-color: var(--background-modifier-hover);
+}
+.seeker-modal .seeker-semantic:focus-visible {
+    box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+.seeker-modal .seeker-semantic[aria-checked="true"] {
+    color: var(--text-normal);
+}
+/* The label says it on desktop; the icon stands in on a phone's narrow row. */
+.seeker-semantic-icon { display: none; }
+.seeker-semantic-icon svg { width: 16px; height: 16px; }
+.seeker-semantic-track {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    width: 28px;
+    height: 16px;
+    padding: 1px;
+    border: 1px solid var(--text-faint);
+    border-radius: 8px;
+    transition: background-color 150ms ease-out, border-color 150ms ease-out;
+}
+.seeker-semantic-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background-color: var(--text-muted);
+    transition: transform 150ms ease-out, background-color 150ms ease-out;
+}
+.seeker-semantic[aria-checked="true"] .seeker-semantic-track {
+    border-color: var(--interactive-accent);
+    background-color: var(--interactive-accent);
+}
+.seeker-semantic[aria-checked="true"] .seeker-semantic-thumb {
+    transform: translateX(12px);
+    background-color: var(--text-on-accent, white);
+}
+[dir="rtl"] .seeker-semantic[aria-checked="true"] .seeker-semantic-thumb {
+    transform: translateX(-12px);
+}
+@media (prefers-reduced-motion: reduce) {
+    .seeker-semantic-track,
+    .seeker-semantic-thumb { transition: none; }
+}
+/* Touch: a 44px high target that does not make the row taller. */
+.seeker-modal.seeker-mobile .seeker-semantic {
+    height: 44px;
+    margin-block: -10px;
+}
+.seeker-mobile:not(.seeker-tablet) .seeker-semantic-icon { display: inline-flex; }
+.seeker-mobile:not(.seeker-tablet) .seeker-semantic-label { display: none; }
+
 /* Visit History hint (visit-history-hint.ts): a quiet icon at the end of the query row,
    and the explanation it opens below the row. */
 .seeker-modal .seeker-visits-hint {
@@ -1693,6 +1765,9 @@
    ("Shift" for ⇧, "new window" for the alt-open hint) add ~45px, so tiers sit
    at the worst-case sum + margin — at most one hint sheds a few px early on
    the narrow variants, which beats clipping. Re-measure if hints change. */
+@container (max-width: 955px) {
+    .seeker-foot-grp-semantic { display: none; }
+}
 @container (max-width: 815px) {
     .seeker-foot-grp-autosuggest { display: none; }
 }

@@ -27,6 +27,7 @@
 import { Modal, Notice, Platform, Plugin, TFile, requestUrl } from 'obsidian';
 import type { App } from 'obsidian';
 import { LocalEmbedder, LEGACY_ENGLISH_MODEL_ID } from './embedder';
+import { mayUseModel } from './semantic-search';
 import { activeModelSpec, evictStaleModelCaches, deleteModelCaches, probeModelDownloaded } from './model-registry';
 import { poolingConfigUrl, revisionInfoUrl, parsePoolingConfig, parseRevisionSha } from './model-candidate';
 import { ModelCandidateValidator, type ModelCandidate, type ModelValidation } from './model-validate';
@@ -184,7 +185,7 @@ interface BootSidecarContext {
 }
 
 export default class SeekerPlugin extends Plugin {
-    private embedder = new LocalEmbedder();
+    private embedder = new LocalEmbedder(() => mayUseModel(this.settings));
     // Lazy dim provider: this field initializes BEFORE settings load (see IndexStore).
     private store = new IndexStore(() => activeModelSpec(this.settings).dim);
     private logger!: SeekerLogger;
@@ -553,10 +554,14 @@ export default class SeekerPlugin extends Plugin {
         // live iframe (platform GPU probe, app-local probe), and the failure Notice
         // all ride this continuation instead of blocking app-open. The diagnostics
         // are DEFERRED, not removed — still dogfooding.
-        void this.embedder.init()
+        // With semantic search OFF there is no runtime to start.
+        const runtimeStarted = mayUseModel(this.settings) ? this.embedder.init() : Promise.resolve(null);
+        void runtimeStarted
             .then(async (initEntry) => {
-                await this.logger.writeInit(initEntry);
-                await this.logger.append(initEntry);
+                if (initEntry) {
+                    await this.logger.writeInit(initEntry);
+                    await this.logger.append(initEntry);
+                }
 
                 const platformInfo = await collectPlatformInfo();
                 await this.logger.append(platformInfo);
@@ -565,6 +570,8 @@ export default class SeekerPlugin extends Plugin {
                 // are the canary for Cache API / IDB eviction even when no cold-start
                 // outlier fires. Cheap — one navigator.storage.estimate().
                 await this.emitStorageSnapshot('boot');
+
+                if (!initEntry) return;
 
                 // `app://local/...` capability probe. Runs once per session after
                 // iframe init (before any model load) so the result is available
@@ -583,7 +590,10 @@ export default class SeekerPlugin extends Plugin {
                     );
                 }
             })
-            .catch(e => this.logger.appendError('embedder-init-onload', e).catch(() => {}));
+            .catch(e => {
+                if (!mayUseModel(this.settings)) return;   // switched OFF while it started
+                void this.logger.appendError('embedder-init-onload', e).catch(() => {});
+            });
 
         // Auto-request persistent storage so iOS / Safari won't evict our
         // ~250 MB model cache + index under memory pressure. Best-effort.
@@ -968,7 +978,8 @@ export default class SeekerPlugin extends Plugin {
     // Public pre-warm entry for the settings "Download now" button: fetches +
     // caches the ~100 MB model bytes (and loads it) so a user can pre-warm over
     // Wi-Fi before going offline, instead of search stalling on the first fetch.
-    // Idempotent — delegates to the memoized loader below; a no-op if already loaded.
+    // Idempotent — delegates to the memoized loader below; a no-op if already loaded or
+    // while semantic search is OFF.
     async prewarmModel(): Promise<void> { await this.ensureModelLoaded(); }
 
     // Proactively release the embedder when it's provably safe — the only way to
@@ -1014,7 +1025,30 @@ export default class SeekerPlugin extends Plugin {
         if (!orchestrator.isModelFreeQuery(query)) await this.ensureModelLoaded();
     }
 
+    // The user's semantic search switch (search window, settings). The setting flips before the
+    // first await, so a search started right after the call already follows it.
+    async setSemanticSearch(on: boolean): Promise<void> {
+        if (this.settings.semanticSearch === on) return;
+        this.settings.semanticSearch = on;
+        if (!on) {
+            // Also ends a load or an indexing pass that is using the model right now.
+            this.embedder.teardown();
+            this.modelLoadPromise = null;
+        }
+        for (const leaf of this.app.workspace.getLeavesOfType(SIMILAR_NOTES_VIEW_TYPE)) {
+            if (leaf.view instanceof SimilarNotesView) leaf.view.semanticSearchChanged();
+        }
+        // OFF: notes that waited for the model can be indexed for text now.
+        // ON: the notes indexed for text only get their vectors.
+        this.catchUpPending = true;
+        void this.ensureModelLoaded().then(() => this.runCatchUp())
+            .catch(() => { /* logged by ensureModelLoaded; the next search tries again */ });
+        await this.saveSettings();
+    }
+
+    // Loads the model unless semantic search is OFF: callers then go on without it.
     private ensureModelLoaded(): Promise<void> {
+        if (!mayUseModel(this.settings)) return Promise.resolve();
         // Every search/embed path funnels through here, so this is the single
         // chokepoint that marks the model "in use" — the idle-unload timer counts
         // from it. Stamped even on the already-loaded fast path so a burst of
@@ -1027,7 +1061,8 @@ export default class SeekerPlugin extends Plugin {
         // doc: WebGPU ~4× faster on iPhone single-query historically, and
         // competitive on desktop). iOS: skip WebGPU entirely — see the iOS
         // skip rationale at the load() call below.
-        this.modelLoadPromise = (async () => {
+        let load: Promise<void> | null = null;
+        load = (async () => {
             // Span the load: wasm compile + session init + shader warmup are
             // main-thread-heavy and used to log as 'idle' long tasks.
             this.pushTaskContext('model-load');
@@ -1144,14 +1179,16 @@ export default class SeekerPlugin extends Plugin {
                     console.warn(`[seeker] model loaded with warnings on ${entry.actualDevice} — see the logging report (Settings → Seeker).`);
                 }
             } catch (e) {
-                this.modelLoadPromise = null; // allow retry
-                await this.logger.appendError('ensureModelLoaded', e);
+                if (this.modelLoadPromise === load) this.modelLoadPromise = null; // allow retry
+                // Ended by the user's switch: not an error.
+                if (mayUseModel(this.settings)) await this.logger.appendError('ensureModelLoaded', e);
                 throw e;
             } finally {
                 this.popTaskContext('model-load');
             }
         })();
-        return this.modelLoadPromise;
+        this.modelLoadPromise = load;
+        return load;
     }
 
     async saveSettings(): Promise<void> {
@@ -1821,7 +1858,8 @@ export default class SeekerPlugin extends Plugin {
             // tells the user to update. Mobile-only: desktop embedding isn't jetsam-bound
             // and a desktop is the fleet's heal path.
             const peerAheadDefer = isMobilePlatform() && (this.orchestrator?.peerAhead ?? false);
-            const deferEmbed = coldMobile || coldDesktopBulk || peerAheadDefer;
+            // Indexing for text only (semantic search OFF) needs no model: nothing to defer.
+            const deferEmbed = mayUseModel(this.settings) && (coldMobile || coldDesktopBulk || peerAheadDefer);
             if (!deferEmbed) await this.ensureModelLoaded();
 
             if (bulk) {
@@ -1876,6 +1914,8 @@ export default class SeekerPlugin extends Plugin {
                 if (current === dirtyMtimes.get(p)) this.dirtyQueue.delete(p);
             }
         } catch (e) {
+            // The notes stay queued; the catch-up indexes them too.
+            this.catchUpPending = true;
             await this.logger.appendError('flushDirty', e).catch(() => {});
         } finally {
             this.popTaskContext('indexing');
@@ -2062,6 +2102,7 @@ export default class SeekerPlugin extends Plugin {
                 () => this.saveSettings(),
                 this.searchWindowStore,
                 this.visitHistory,
+                on => this.setSemanticSearch(on),
             ).open();
         } catch (e) {
             // Synchronous failure path (rare — only if the Modal ctor throws).
@@ -2117,7 +2158,9 @@ export default class SeekerPlugin extends Plugin {
     // desktop runs one unbounded burst (no caps). Fire-and-forget; cheap no-op
     // unless something was deferred (catchUpPending) and we're in a safe window.
     private runCatchUp(): void {
-        if (!this.catchUpPending || this.catchUpRunning || !this.embedder.loaded || !this.orchestrator) return;
+        if (!this.catchUpPending || this.catchUpRunning || !this.orchestrator) return;
+        const withModel = mayUseModel(this.settings);
+        if (withModel && !this.embedder.loaded) return;
         if (!this.vaultFileListLoaded) return;  // its computeDelta would read a partial file list; a later trigger drains
         if (activeDocument.hidden || this.indexingBlocked) return;  // never start in a bad window (typing OR a query in flight)
         // Peer-ahead grind-stop: while a newer-version peer index exists, draining the
@@ -2125,8 +2168,10 @@ export default class SeekerPlugin extends Plugin {
         // discard the moment it updates. Leave catchUpPending set so the drain resumes
         // automatically once the user updates Seek and peerAhead clears. (This is the exact
         // loop behind the 2026-06-28 mobile bog-down: v7 phone grinding against a v8 sidecar.)
-        if (isMobilePlatform() && this.orchestrator.peerAhead) return;
+        if (withModel && isMobilePlatform() && this.orchestrator.peerAhead) return;
         this.catchUpRunning = true;
+        // Switched while this drain runs: it stops, and a new one starts the other way.
+        const switched = (): boolean => mayUseModel(this.settings) !== withModel;
         const orchestrator = this.orchestrator;
         const mobile = isMobilePlatform();
         const pacer = new CompositorPacer();
@@ -2137,18 +2182,19 @@ export default class SeekerPlugin extends Plugin {
                     computeDelta: () => orchestrator.computeDelta(),
                     reindexDelta: (d, del, opts) => orchestrator.reindexDelta(d, del, opts),
                     isHidden: () => activeDocument.hidden,
-                    isSearchActive: () => this.indexingBlocked,
+                    isSearchActive: () => this.indexingBlocked || switched(),
                     pace: () => pacer.pace(),
                     maxFiles: mobile ? CATCHUP_MAX_FILES_PER_BURST : undefined,
                     budgetMs: mobile ? CATCHUP_BURST_BUDGET_MS : undefined,
                 });
-                this.catchUpPending = pending;
+                this.catchUpPending = pending || switched();
             } catch (e) {
-                await this.logger.appendError('runCatchUp', e).catch(() => {});
+                if (!switched()) await this.logger.appendError('runCatchUp', e).catch(() => {});
                 this.catchUpPending = true;  // unknown state — let a later trigger retry
             } finally {
                 this.popTaskContext('catchup');
                 this.catchUpRunning = false;
+                if (switched()) this.runCatchUp();
             }
         })();
     }
@@ -2300,7 +2346,9 @@ export default class SeekerPlugin extends Plugin {
             return false;
         }
         if (!opts?.skipConfirm) {
-            const message = 'This will delete the existing Seeker index and re-embed every markdown file in this vault.\nProceed?';
+            const message = mayUseModel(this.settings)
+                ? 'This will delete the existing Seeker index and re-embed every markdown file in this vault.\nProceed?'
+                : 'This will delete the existing Seeker index and index every markdown file in this vault for text search only, because semantic search is off. When you turn it on, every note is embedded again.\nProceed?';
             if (!(await new ConfirmModal(this.app, message).openAndConfirm())) return false;
             // Re-check: the confirm dialog awaits user input, so a reindex (e.g. the
             // identity heal, or another caller of this same method) could have started
@@ -2320,7 +2368,7 @@ export default class SeekerPlugin extends Plugin {
             await this.ensureModelLoaded();
             // AFTER the load: the resolved backend is only known once LocalEmbedder.load
             // returns (before it, the record is last session's, or null on a fresh install).
-            this.warnIfIndexingOnCpu();
+            if (mayUseModel(this.settings)) this.warnIfIndexingOnCpu();
             this.orchestrator.invalidateBm25Cache();
             const result = await this.orchestrator.reindexAll(opts?.onProgress, {
                 // 3A soft preempt: the full pass pauses between files while the user
@@ -2353,6 +2401,14 @@ export default class SeekerPlugin extends Plugin {
             this.identityHealNotified = false;
             return true;
         } catch (e) {
+            if ((e as { code?: string } | null)?.code === 'DISPOSED' && !mayUseModel(this.settings)) {
+                // The index has only the notes done so far; the rest follow for text only.
+                this.orchestrator.invalidateBm25Cache();
+                this.catchUpPending = true;
+                this.runCatchUp();
+                new Notice('Seeker: reindex stopped because semantic search was turned off. The remaining notes are being indexed for text search.', 8000);
+                return false;
+            }
             await this.logger.appendError('seeker-full-reindex', e);
             // One end-toast whether it passed or failed (the recap). Detail → console + log.
             new Notice('Seeker reindex: ❌ failed — see the logging report (Settings → Seeker).', 10000);
@@ -2624,7 +2680,7 @@ export default class SeekerPlugin extends Plugin {
     // bytes in the Cache API until the next active-model load evicts non-active repos.
     async validateModelCandidate(c: ModelCandidate): Promise<ModelValidation> {
         const result = await new ModelCandidateValidator(
-            () => new LocalEmbedder(),
+            () => new LocalEmbedder(() => mayUseModel(this.settings)),
             (repo, revision) => this.resolveRevisionSha(repo, revision),
         ).validate(c, resolveDevice());
         await this.logger.append({

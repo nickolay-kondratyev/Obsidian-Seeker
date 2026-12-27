@@ -64,11 +64,14 @@ export function hashVec(text: string): Float32Array {
 export interface RecordingEmbedder extends LocalEmbedder {
     embedCalls: string[];
     embedBatchCalls: string[];
+    // Name of every call that needs the model or its tokenizer, in order.
+    modelCalls: string[];
 }
 
 export function fakeEmbedder(): RecordingEmbedder {
     const embedCalls: string[] = [];
     const embedBatchCalls: string[] = [];
+    const modelCalls: string[] = [];
     const e = {
         loaded: true,
         device: 'wasm',
@@ -76,14 +79,15 @@ export function fakeEmbedder(): RecordingEmbedder {
         modelId: ACTIVE_MODEL_SPEC.key, // informational only: meta stamps read activeModelSpec(settings).key
         // Match the REAL return shapes: embedBatch → { vectors, iframeLatencyMs },
         // embed → { vector, iframeLatencyMs }. Vectors aligned to inputs.
-        embedBatch: async (texts: string[]) => { embedBatchCalls.push(...texts); return { vectors: texts.map(hashVec), iframeLatencyMs: 0 }; },
-        embed: async (text: string) => { embedCalls.push(text); return { vector: hashVec(text), iframeLatencyMs: 0 }; },
-        tokenCounts: async (texts: string[]) => texts.map(t => t.split(/\s+/).filter(Boolean).length),
-        ensureTokenizer: async () => {},
-        recycle: async () => {},
+        embedBatch: async (texts: string[]) => { modelCalls.push('embedBatch'); embedBatchCalls.push(...texts); return { vectors: texts.map(hashVec), iframeLatencyMs: 0 }; },
+        embed: async (text: string) => { modelCalls.push('embed'); embedCalls.push(text); return { vector: hashVec(text), iframeLatencyMs: 0 }; },
+        tokenCounts: async (texts: string[]) => { modelCalls.push('tokenCounts'); return texts.map(t => t.split(/\s+/).filter(Boolean).length); },
+        ensureTokenizer: async () => { modelCalls.push('ensureTokenizer'); },
+        recycle: async () => { modelCalls.push('recycle'); },
         teardown: async () => {},
         embedCalls,
         embedBatchCalls,
+        modelCalls,
     };
     return e as unknown as RecordingEmbedder;
 }
@@ -120,6 +124,8 @@ export class Scenario {
     store = new IndexStore(() => ACTIVE_MODEL_SPEC.dim);
     embedder = fakeEmbedder();
     orch!: SearchOrchestrator;
+    // The live settings object the orchestrator reads: a test may change it in place.
+    settings!: SeekerSettings;
     // Every entry the orchestrator logged (delta-apply, index-complete, …), so a
     // scenario can assert the SHAPE of a pass (e.g. "zero adds, zero removes"),
     // not just its side effects.
@@ -171,7 +177,8 @@ export class Scenario {
             append: async (e: LogEntry) => { this.logEntries.push(e); },
             appendError: async () => {},
         } as never;
-        this.orch = new SearchOrchestrator(app, this.store, this.embedder, logger, { ...structuredClone(DEFAULT_SETTINGS), ...settings }, null, opts.indexDir ?? null);
+        this.settings = { ...structuredClone(DEFAULT_SETTINGS), ...settings };
+        this.orch = new SearchOrchestrator(app, this.store, this.embedder, logger, this.settings, null, opts.indexDir ?? null);
         if (opts.ocrEngine) this.orch.setOcrEngine(opts.ocrEngine);
     }
 
