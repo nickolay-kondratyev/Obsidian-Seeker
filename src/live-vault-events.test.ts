@@ -1,143 +1,13 @@
 // What the user does in Obsidian (create, edit, rename, delete, open a file) → what
 // search returns. Drives the REAL SeekerPlugin event handlers over the tier-2
-// harness; only Obsidian's event emitters are faked. Each change is drained through
-// flushDirty(), which skips the plugin's debounce timers.
+// harness (test-harness/live-session.ts); only Obsidian's event emitters are faked.
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import type { TFile } from 'obsidian';
-import { Scenario, FakeVault, encodeImage, fakeOcrEngine } from './test-harness/scenario';
-import SeekerPlugin from './main';
-import type { OpenHistoryStore } from './open-history';
+import { LiveSession, STRUCTURAL_FLUSH_WAIT_MS } from './test-harness/live-session';
 
-const INDEX_DIR = 'idx';
-const T_INDEXED = 1000;
-const T_CHANGED = 2000;
 const NOTE = 'note.md';
 const OTHER = 'other.md';
 const TOKEN = 'zqxjvblorp';
 const FILLER = ['f1.md', 'f2.md', 'f3.md', 'f4.md'];
-
-type Handler = (...args: unknown[]) => void;
-class Emitter {
-    private handlers: Record<string, Handler[]> = {};
-    on(name: string, cb: Handler): object { (this.handlers[name] ??= []).push(cb); return {}; }
-    emit(name: string, ...args: unknown[]): void { for (const cb of this.handlers[name] ?? []) cb(...args); }
-}
-
-class EventVault extends FakeVault {
-    readonly events = new Emitter();
-    on(name: string, cb: Handler): object { return this.events.on(name, cb); }
-}
-
-class EventWorkspace extends Emitter {
-    active: TFile | null = null;
-    onLayoutReady(cb: () => void): void { cb(); }
-    getActiveFile(): TFile | null { return this.active; }
-}
-
-interface PluginInternals {
-    store: unknown;
-    orchestrator: unknown;
-    embedder: unknown;
-    logger: unknown;
-    dirtyQueue: Set<string>;
-    deletedQueue: Set<string>;
-    idleTimer: number | null;
-    structTimer: number | null;
-    wireIncrementalIndexing(): void;
-    startOpenHistory(indexDir: string): OpenHistoryStore;
-    flushDirty(): Promise<void>;
-}
-
-// A running plugin over an indexed vault, driven by the user's actions.
-class LiveSession {
-    readonly vault = new EventVault();
-    readonly workspace = new EventWorkspace();
-    readonly scenario = new Scenario();
-    plugin!: PluginInternals;
-    private openHistory!: OpenHistoryStore;
-
-    async start(notes: Record<string, string>): Promise<void> {
-        this.scenario.vault = this.vault;
-        await this.scenario.boot(
-            { indexImages: true, sidecarEnabled: false },
-            { indexDir: INDEX_DIR, ocrEngine: fakeOcrEngine() },
-        );
-        for (const [path, body] of Object.entries(notes)) this.vault.write(path, body, T_INDEXED);
-        await this.scenario.coldStart();
-        // A session in use. (A change that lands while the first index is still being
-        // read into memory is served from the older saved keyword index for a moment.)
-        await this.scenario.orch.search('warm');
-
-        const app = { vault: this.vault, workspace: this.workspace };
-        const plugin = new SeekerPlugin(app as never, { id: 'seeker' } as never) as unknown as PluginInternals;
-        plugin.store = this.scenario.store;
-        plugin.orchestrator = this.scenario.orch;
-        plugin.embedder = this.scenario.embedder;
-        plugin.logger = { deviceId: 'test', producerId: 'test', append: async () => {}, appendError: async (_: string, e: unknown) => { throw e; } };
-        plugin.wireIncrementalIndexing();
-        this.openHistory = plugin.startOpenHistory(INDEX_DIR);
-        this.scenario.orch.setOpenHistory(this.openHistory);
-        this.plugin = plugin;
-    }
-
-    private file(path: string): TFile { return this.vault.getAbstractFileByPath(path)!; }
-
-    async createNote(path: string, body: string): Promise<void> {
-        this.vault.write(path, body, T_CHANGED);
-        await this.created(path);
-    }
-    async createImage(path: string, textInImage: string): Promise<void> {
-        this.vault.writeImage(path, encodeImage(textInImage), T_CHANGED);
-        await this.created(path);
-    }
-    private async created(path: string): Promise<void> {
-        this.vault.events.emit('create', this.file(path));
-        await this.plugin.flushDirty();
-    }
-    async deleteFile(path: string): Promise<void> {
-        const file = this.file(path);
-        this.vault.remove(path);
-        this.vault.events.emit('delete', file);
-        await this.plugin.flushDirty();
-    }
-    async renameNote(from: string, to: string, body: string): Promise<void> {
-        this.vault.remove(from);
-        this.vault.write(to, body, T_INDEXED);
-        this.vault.events.emit('rename', this.file(to), from);
-        await this.plugin.flushDirty();
-    }
-    openNote(path: string): void {
-        this.workspace.active = this.file(path);
-        this.workspace.emit('active-leaf-change');
-        this.workspace.emit('file-open', this.workspace.active);
-    }
-    // An edit is picked up when the user leaves the note, not on each save.
-    async editNoteThenOpen(path: string, body: string, next: string): Promise<void> {
-        this.openNote(path);
-        this.vault.write(path, body, T_CHANGED);
-        this.workspace.active = this.file(path); // the live TFile carries the new mtime
-        this.workspace.emit('active-leaf-change');
-        this.openNote(next);
-        await vi.waitFor(() => { expect(this.plugin.dirtyQueue.has(path)).toBe(true); });
-        await this.plugin.flushDirty();
-    }
-
-    // Notes whose indexed text contains the word (bm25 0 = no such word in the note).
-    async notesWithWord(word: string): Promise<string[]> {
-        const { results } = await this.scenario.orch.search(word);
-        return results.filter(r => r.ranking_signals.bm25 > 0).map(r => r.note_path);
-    }
-    async listed(query: string): Promise<string[]> {
-        return (await this.scenario.orch.search(query)).results.map(r => r.note_path);
-    }
-
-    async teardown(): Promise<void> {
-        if (this.plugin.idleTimer != null) window.clearTimeout(this.plugin.idleTimer);
-        if (this.plugin.structTimer != null) window.clearTimeout(this.plugin.structTimer);
-        await this.openHistory.dispose();
-        await this.scenario.teardown();
-    }
-}
 
 describe('GIVEN a running plugin and an indexed vault', () => {
     let session: LiveSession;
@@ -200,5 +70,44 @@ describe('GIVEN a running plugin and an indexed vault', () => {
     it('WHEN a note is opened THEN opened-after:0d lists it and not the one never opened', async () => {
         session.openNote(NOTE);
         expect(await session.listed('opened-after:0d')).toEqual([NOTE]);
+    });
+
+    describe('AND an edited note the user came back to', () => {
+        beforeEach(async () => {
+            session.openNote(NOTE);
+            session.write(NOTE, 'research log wbrtklmnq half a sen\n');
+            session.openNote(OTHER);
+            await session.settle();
+            session.openNote(NOTE);
+        });
+
+        it('WHEN another note is deleted THEN the half-written note is not indexed with it', async () => {
+            session.unlink('f1.md');
+            await session.wait(STRUCTURAL_FLUSH_WAIT_MS);
+            expect({ edited: await session.notesWithWord('wbrtklmnq'), deletedListed: (await session.listed('filler')).includes('f1.md') })
+                .toEqual({ edited: [], deletedListed: false });
+        });
+
+        it('WHEN the user renames it THEN it is listed under its new path soon', async () => {
+            session.renameOpenNote(NOTE, 'renamed.md', `research log about ${TOKEN}\n`);
+            await session.wait(STRUCTURAL_FLUSH_WAIT_MS);
+            expect(await session.notesWithWord(TOKEN)).toEqual(['renamed.md']);
+        });
+    });
+
+    it('WHEN a note is deleted during a flush THEN it is removed soon after it', async () => {
+        let finishFlush!: () => void;
+        const blocked = new Promise<void>(resolve => { finishFlush = resolve; });
+        vi.spyOn(session.scenario.orch, 'reindexDelta').mockImplementationOnce(async () => {
+            await blocked;
+            return { deletedPaths: 0, deletedChunks: 0, embedded: null, deferredEmbed: 0, sidecarHydrated: 0, carriedOver: 0, committedPaths: [] };
+        });
+        session.unlink('f1.md');
+        await vi.advanceTimersByTimeAsync(STRUCTURAL_FLUSH_WAIT_MS);
+        session.unlink(OTHER);
+        await vi.advanceTimersByTimeAsync(STRUCTURAL_FLUSH_WAIT_MS);
+        finishFlush();
+        await session.wait(STRUCTURAL_FLUSH_WAIT_MS);
+        expect(await session.listed('garden')).not.toContain(OTHER);
     });
 });

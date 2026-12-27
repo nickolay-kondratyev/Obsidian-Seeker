@@ -1738,7 +1738,7 @@ export default class SeekerPlugin extends Plugin {
     // rather than waiting out the 5-min edit window (a dead result is jarring).
     private flushStructuralSoon(): void {
         if (this.structTimer != null) window.clearTimeout(this.structTimer);
-        this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.flushDirty(); }, STRUCT_FLUSH_MS);
+        this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.flushDirty('structural'); }, STRUCT_FLUSH_MS);
     }
 
     // Backgrounding flush: capture the note currently being edited (it may never
@@ -1758,20 +1758,30 @@ export default class SeekerPlugin extends Plugin {
         if (isMobilePlatform()) void flushed.then(() => this.maybeUnloadEmbedder('background')).catch(() => {});
     }
 
+    // The queued note the user came back to, possibly mid-sentence: a delete elsewhere must
+    // not index it early, its own idle timer does that. Null when the index does not have it
+    // (new, or just renamed): waiting would keep it out of search.
+    private async noteOpenAgain(): Promise<string | null> {
+        const active = this.app.workspace.getActiveFile()?.path;
+        if (!active || !this.dirtyQueue.has(active)) return null;
+        return await this.store.getFileRecord(active) ? active : null;
+    }
+
     // Drain the dirty/deleted queues through one reindexDelta. Deletes/moves
     // always apply (model-free structural phase); the embed half runs now on
     // desktop or a warm model, and defers on a cold mobile model (the edit's old
     // version stays searchable and the post-serve catch-up re-embeds it).
-    private async flushDirty(): Promise<void> {
+    private async flushDirty(cause: 'edits' | 'structural' = 'edits'): Promise<void> {
         if (this.flushing || !this.orchestrator) {
             // A timer fired while a flush was already running (the in-progress flush
             // snapshotted BEFORE these items, so they need their own cycle). Re-arm
             // one so queued edits don't wait for the next unrelated enqueue or a
             // restart. Guard on no pending timer to avoid stacking; a stale re-arm
             // is harmless — flushDirty no-ops on an empty queue.
-            if (this.flushing && (this.dirtyQueue.size > 0 || this.deletedQueue.size > 0)
-                && this.idleTimer == null && this.structTimer == null) {
-                this.scheduleFlush();
+            // Deletes/moves keep their short delay; edits keep the idle window.
+            if (this.flushing && this.structTimer == null) {
+                if (this.deletedQueue.size > 0) this.flushStructuralSoon();
+                else if (this.dirtyQueue.size > 0 && this.idleTimer == null) this.scheduleFlush();
             }
             return;
         }
@@ -1782,8 +1792,10 @@ export default class SeekerPlugin extends Plugin {
         this.pushTaskContext('indexing');
         const orchestrator = this.orchestrator;
         try {
-            const dirty = [...this.dirtyQueue];
+            const waiting = cause === 'structural' ? await this.noteOpenAgain() : null;
+            const dirty = [...this.dirtyQueue].filter(p => p !== waiting);
             const deleted = [...this.deletedQueue];
+            if (dirty.length === 0 && deleted.length === 0) return;
             // Snapshot each dirty file's mtime so the cleanup below can tell "this
             // exact version was flushed" from "re-edited during the await". A re-edit
             // bumps the mtime and enqueueIfDirty re-adds the path; a blind delete
