@@ -34,6 +34,7 @@ import { ACTIVE_MODEL_SPEC } from './model-registry';
 import { ModelDraft } from './model-draft';
 import type { ModelCandidate } from './model-validate';
 import { ShapesSettingsSection } from './shapes-settings-section';
+import { TileColorsSettingsSection } from './tile-colors-settings-section';
 import { progressLabel, type IndexProgressEvent } from './index-progress';
 
 // User-selectable embedding model is HIDDEN for now: we only ship the default model
@@ -201,6 +202,10 @@ export class SeekerSettingTab extends PluginSettingTab {
     private modelResetConfirm = false;
     private readonly draft: ModelDraft;
     private shapes: ShapesSettingsSection;
+    private readonly tileColors = new TileColorsSettingsSection({
+        current: () => this.s.resultBoardHeatScale,
+        save: (scale) => { this.s.resultBoardHeatScale = scale; void this.save(); },
+    });
     // Live DOM refs for the disclosure, repointed on every render (same pattern as
     // progressFillEl): the pieces that must change WITHOUT a full rerender. A rerender
     // on a keystroke, or when an async pooling detection lands, rebuilds the DOM and
@@ -243,6 +248,8 @@ export class SeekerSettingTab extends PluginSettingTab {
         this.renderSearchAliases(containerEl);
         this.renderFolderAliases(containerEl);
         this.renderDisplay(containerEl);
+        // Like the board itself: desktop only.
+        if (!isMobilePlatform()) this.tileColors.render(containerEl.createDiv());
         this.shapes.render(containerEl.createDiv());
         this.renderCommands(containerEl);
         this.renderModel(containerEl);
@@ -1065,7 +1072,7 @@ export class SeekerSettingTab extends PluginSettingTab {
         if (!isMobilePlatform()) {
             new Setting(containerEl)
                 .setName('Show results board')
-                .setDesc('Shows a tile for each result beside the list, in the same order: green for notes you opened or changed in the last hour, blue for older ones, with the shapes from “Shapes” below. Needs a wide window.')
+                .setDesc('Shows a tile for each result beside the list, in the same order, with the colors and shapes from “Tile colors” and “Shapes” below. Needs a wide window.')
                 .addToggle(t => t.setValue(this.s.showResultBoard).onChange(async v => { this.s.showResultBoard = v; await this.save(); }));
 
             // Desktop-only as well: the mobile search window is fixed.

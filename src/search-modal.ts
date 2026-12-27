@@ -1426,6 +1426,7 @@ export class SeekerSearchModal extends Modal {
             },
             lastTouchedMs: path => this.orchestrator.lastTouchedMs(path),
             markers: this.settings.attentionMarkers,
+            heatScale: this.settings.resultBoardHeatScale,
             nowMs: Date.now(),
         });
     }

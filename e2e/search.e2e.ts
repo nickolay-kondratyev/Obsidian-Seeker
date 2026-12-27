@@ -948,6 +948,33 @@ test.describe("GIVEN notes with the tags of the shape rules", () => {
 		}
 	});
 
+	test("e4e. settings, Tile colors: a new hot color and time show on the next search", async ({}, testInfo) => {
+		const rows = page.locator(".seeker-tile-color");
+		const NEW_HOT_COLOR = "#cc3300";
+		await openSettingsTab();
+		try {
+			await rows.nth(0).locator("input[type=color]").fill(NEW_HOT_COLOR);
+			await rows.nth(0).locator("input[type=number]").fill("90");
+			await expect(page.locator(".seeker-tile-colors-error")).toBeVisible();
+			await expect(() => rows.nth(0).scrollIntoViewIfNeeded({ timeout: 1_000 })).toPass();
+			await page.screenshot({ path: testInfo.outputPath("settings-tile-colors-error.png") });
+			await rows.nth(1).locator("input[type=number]").fill("120");
+			await expect(page.locator(".seeker-tile-colors-error")).toBeHidden();
+			await page.screenshot({ path: testInfo.outputPath("settings-tile-colors.png") });
+			await closeSettings();
+			await openModal();
+			await searchUntilBoardShows(BOARD_QUERY);
+			await expect(tileOf("Harbour crane budget")).toHaveCSS("background-color", "rgb(204, 51, 0)");
+			await closeModal();
+		} finally {
+			await openSettingsTab();
+			await rows.nth(0).locator(".extra-setting-button").click();
+			await rows.nth(1).locator(".extra-setting-button").click();
+			await expect(rows.nth(0).locator("input[type=color]")).toHaveValue("#22884a");
+			await closeSettings();
+		}
+	});
+
 	/** Looked at by a person; the only assertion is that the board shows. */
 	test("e4d. results board: screenshots", async ({}, testInfo) => {
 		const full = await viewport();

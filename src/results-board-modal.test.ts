@@ -6,7 +6,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import type { App } from 'obsidian';
 import { Scenario } from './test-harness/scenario';
 import { SeekerSearchModal } from './search-modal';
-import { DEFAULT_SETTINGS, type ScoredChunk } from './types';
+import { DEFAULT_SETTINGS, type ScoredChunk, type SeekerSettings } from './types';
 import type { LastOpenedLookup } from './open-history';
 import type { BoardTile } from './result-board/board-tiles';
 import type { SeekerLogger } from './logger';
@@ -29,7 +29,7 @@ interface ModalInternals {
 
 let s: Scenario;
 
-function makeModal() {
+function makeModal(settings: Partial<SeekerSettings> = {}) {
     const shown: BoardTile[][] = [];
     const repainted: BoardTile[][] = [];
     const metadataCache = { getCache: (path: string) => (path === TAGGED ? { tags: [{ tag: '#decision' }] } : null) };
@@ -39,7 +39,7 @@ function makeModal() {
         s.orch,
         { append: async () => {}, appendError: async () => {} } as unknown as SeekerLogger,
         { ready: true, ensureLoaded: async () => {} },
-        structuredClone(DEFAULT_SETTINGS),
+        { ...structuredClone(DEFAULT_SETTINGS), ...settings },
     ) as unknown as ModalInternals;
     // The stub of Obsidian's Modal does not keep it.
     modal.app = app;
@@ -79,6 +79,13 @@ describe('GIVEN a search window with a results board', () => {
         h.modal.renderResults(results(TAGGED, PLAIN));
         const rule = DEFAULT_SETTINGS.attentionMarkers.find(marker => marker.tags.includes('decision'));
         expect(h.shown[0].map(tile => tile.marks)).toEqual([[{ shape: rule?.shape, color: rule?.color }], []]);
+    });
+
+    it('WHEN the user chose own tile colors THEN the tiles have them', () => {
+        const h = makeModal({ resultBoardHeatScale: { hotColor: '#ff0000', hotUpToMinutes: 5, coldColor: '#0000ff', coldFromMinutes: 10 } });
+        openedAt({ [PLAIN]: Date.now() });
+        h.modal.renderResults(results(PLAIN, TAGGED));
+        expect(h.shown[0].map(tile => tile.fill)).toEqual(['#ff0000', '#0000ff']);
     });
 
     it('WHEN fresh open times arrive THEN the tiles get their new colors', () => {

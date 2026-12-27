@@ -72,6 +72,8 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
   widens the board and its tiles use the room, keeps focus in the query field (ArrowDown
   still moves the ring), saves the list width, keeps it across a modal reopen, and a
   double-click resets it (leaving the default split for later tests).
+- **e4e.** Settings → Tile colors: a new hot color and time show on the next search; times that
+  make no scale show an error.
 - **e4b–e4d.** Notes with the tags of the shape rules: a tile shows its shapes, a rule edited in
   the settings shows on the next search, and screenshots in both themes for a visual check.
 - **w1–w9.** The movable, resizable search window (`src/search-window-frame.ts`),

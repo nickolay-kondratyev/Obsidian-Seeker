@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AttentionMarker } from '../attention-markers/attention-marker';
 import { boardTiles, type BoardTileSources } from './board-tiles';
-import { COLD_COLOR, HOT_COLOR } from './heat-color';
+import { DEFAULT_HEAT_SCALE } from './heat-scale';
 
 const NOW = Date.parse('2026-12-17T12:00:00Z');
 const MINUTE_MS = 60_000;
@@ -11,7 +11,7 @@ const MARKERS: AttentionMarker[] = [
 ];
 
 function tilesOf(paths: readonly string[], sources: Partial<BoardTileSources> = {}) {
-    return boardTiles(paths, { tagsOf: () => [], lastTouchedMs: () => undefined, markers: MARKERS, nowMs: NOW, ...sources });
+    return boardTiles(paths, { tagsOf: () => [], lastTouchedMs: () => undefined, markers: MARKERS, heatScale: DEFAULT_HEAT_SCALE, nowMs: NOW, ...sources });
 }
 const tagged = (...tags: string[]) => ({ tagsOf: () => tags });
 
@@ -23,7 +23,8 @@ describe('GIVEN the results of a search', () => {
     it('THEN each tile is colored by its own last touch', () => {
         const touched: Record<string, number> = { 'new.md': NOW - 20 * MINUTE_MS, 'old.md': NOW - 60 * MINUTE_MS };
         const fills = tilesOf(['new.md', 'middle.md', 'old.md'], { lastTouchedMs: (path) => touched[path] }).map((tile) => tile.fill);
-        expect(fills).toEqual([HOT_COLOR, COLD_COLOR, COLD_COLOR]);
+        const { hotColor, coldColor } = DEFAULT_HEAT_SCALE;
+        expect(fills).toEqual([hotColor, coldColor, coldColor]);
     });
 });
 

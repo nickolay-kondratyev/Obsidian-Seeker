@@ -9,7 +9,7 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 ## Features
 
 - **Hybrid search** — semantic + keyword ranking, tuned and evaluated for relevance on vaults of tens of thousands of notes.
-- **Results board** (desktop) — your results as colored tiles beside the list: green for notes you opened or changed just now, blue for older ones, with shapes for their tags. See [below](#results-board).
+- **Results board** (desktop) — your results as colored tiles beside the list: green for notes you opened or changed just now, blue for older ones (you can change the colors), with shapes for their tags. See [below](#results-board).
 - **Similar notes** panel — the notes most like the one you are reading, as a map plus a ranked list. See [below](#similar-notes).
 - **Inline filters** with autosuggestions — narrow by tag, folder, property, date or folder note right in the search box. No syntax to learn: click the search icon to pick a filter from a menu. See [below](#filters).
 - **Direct matches and simple search** — pin notes by a frontmatter id, and list every note that mentions a ticket id without loading the embedding model. See [below](#direct-matches-and-simple-search).
@@ -78,7 +78,7 @@ On desktop, drag the top edge of the search window to move it, or its sides, bot
 
 On desktop, the search window shows a board next to the list, with one tile per result in the same order:
 
-- **Color = when you last touched the note**, that is, opened or changed it. Green: in the last 20 minutes. It then fades to blue, which means an hour ago or more.
+- **Color = when you last touched the note**, that is, opened or changed it. Green: in the last 20 minutes. It then fades to blue, which means an hour ago or more. Change both colors and times under **Settings → Tile colors**; your changes show on the next search.
 - **Shape = its tags**, such as a triangle for `#fail`. See [Shapes](#shapes).
 - Hover over a tile to select that result in the list. Click it to open the note.
 

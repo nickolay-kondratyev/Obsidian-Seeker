@@ -2332,7 +2332,7 @@
 
 /* Settings → Shapes: a rule row has no name, its inputs say it all, so they get
    the whole width. */
-.seeker-settings .seeker-shapes-intro {
+.seeker-settings .seeker-section-intro {
     margin-bottom: var(--size-4-2);
 }
 .seeker-settings .seeker-shape-rule .setting-item-info {
@@ -2349,6 +2349,15 @@
 .seeker-settings .seeker-shape-rule .extra-setting-button.is-disabled {
     opacity: 0.3;
     pointer-events: none;
+}
+
+/* Settings → Tile colors */
+.seeker-settings .seeker-tile-color input[type="number"] {
+    width: 6em;
+}
+.seeker-settings .seeker-tile-colors-error {
+    color: var(--text-error);
+    font-size: var(--font-ui-smaller);
 }
 
 /* Custom search commands manager modal (custom-search-commands-modal.ts):

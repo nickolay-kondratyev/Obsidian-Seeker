@@ -22,7 +22,11 @@ export class RgbColor {
         readonly blue: number,
     ) {}
 
-    /** Parses `#rrggbb`. Throws on anything else: callers pass compile-time preset constants only. */
+    static isHex(value: unknown): value is string {
+        return typeof value === 'string' && HEX_COLOR.test(value);
+    }
+
+    /** Parses `#rrggbb`. Throws on anything else: check outside data with {@link isHex} first. */
     static fromHex(hex: string): RgbColor {
         const match = HEX_COLOR.exec(hex);
         if (match === null) {

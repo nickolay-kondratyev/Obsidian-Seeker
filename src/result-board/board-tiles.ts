@@ -3,6 +3,7 @@ import { AttentionMarkerRule, type AttentionMark } from '../attention-markers/at
 import { noteTitle } from '../note-title';
 import { formatTimeAgo } from '../relative-time';
 import { HeatColorRule } from './heat-color';
+import type { HeatScale } from './heat-scale';
 
 /** What one result shows on the board. */
 export interface BoardTile {
@@ -21,6 +22,7 @@ export interface BoardTileSources {
     /** Last opened or modified; undefined when neither is known. */
     lastTouchedMs(path: string): number | undefined;
     readonly markers: readonly AttentionMarker[];
+    readonly heatScale: HeatScale;
     readonly nowMs: number;
 }
 
@@ -29,7 +31,7 @@ export function boardTiles(paths: readonly string[], sources: BoardTileSources):
     return paths.map((path) => boardTile(path, sources));
 }
 
-function boardTile(vaultPath: string, { tagsOf, lastTouchedMs, markers, nowMs }: BoardTileSources): BoardTile {
+function boardTile(vaultPath: string, { tagsOf, lastTouchedMs, markers, heatScale, nowMs }: BoardTileSources): BoardTile {
     const title = noteTitle(vaultPath);
     const tags = tagsOf(vaultPath);
     const touchedMs = lastTouchedMs(vaultPath);
@@ -37,7 +39,7 @@ function boardTile(vaultPath: string, { tagsOf, lastTouchedMs, markers, nowMs }:
     return {
         title,
         label: [title, ...(touchedMs === undefined ? [] : [`touched ${formatTimeAgo(touchedMs, nowMs)}`]), ...shapeTags].join(', '),
-        fill: HeatColorRule.backgroundOf(touchedMs, nowMs),
+        fill: HeatColorRule.backgroundOf(touchedMs, nowMs, heatScale),
         marks: AttentionMarkerRule.marksOf({ vaultPath, tags }, markers),
     };
 }

@@ -25,7 +25,7 @@ export class ShapesSettingsSection {
         sectionEl.empty();
         new Setting(sectionEl).setName('Shapes').setHeading();
         sectionEl.createDiv({
-            cls: 'setting-item-description seeker-shapes-intro',
+            cls: 'setting-item-description seeker-section-intro seeker-shapes-intro',
             text: 'A note with any of a rule’s tags gets its shape on the results board. When several rules match, their shapes are nested: the first rule in this list is the outermost. The Ticket Explorer plugin draws the same shapes on CTH notes.',
         });
         this.editor.markers.forEach((marker, index) => this.addRuleRow(sectionEl, marker, index));

@@ -5,6 +5,7 @@ import type { AdapterClass } from './gpu-adapter';
 import type { AdapterSummary } from './gpu-adapter';
 import { DEFAULT_CLUSTER_GRAPH_OPTIONS, completeClusterGraphOptions, type ClusterGraphOptions } from './result-cluster-model';
 import { DEFAULT_LIST_WIDTH_PX, listWidthFromPersisted } from './result-board/list-board-divider';
+import { DEFAULT_HEAT_SCALE, heatScaleFromPersisted, type HeatScale } from './result-board/heat-scale';
 import { DEFAULT_ATTENTION_MARKERS, attentionMarkersFromPersisted, type AttentionMarker } from './attention-markers/attention-marker';
 import { DEFAULT_SIMILARITY_MODE, isSimilarityMode, type SimilarityMode } from './similar-notes';
 import { DEFAULT_LIST_SHARE, listShareFromPersisted } from './similar-notes-split';
@@ -670,6 +671,11 @@ export interface SeekerSettings {
     // CSS min-widths. Repaired by settingsFromPersisted (listWidthFromPersisted).
     resultBoardListWidthPx: number;
 
+    // The colors of the results board's tiles and the times they stand for (Settings →
+    // Tile colors). Pure presentation; applies on the next search. Repaired by
+    // settingsFromPersisted (heatScaleFromPersisted).
+    resultBoardHeatScale: HeatScale;
+
     // The shape rules: tag -> shape + color, outermost first (`src/attention-markers/`).
     // Read and change them only through AttentionMarkerSettings, which tells its
     // listeners (other plugins, seeker-api.ts). [] = the user removed all shapes.
@@ -860,6 +866,7 @@ export const DEFAULT_SETTINGS: SeekerSettings = {
     altOpenLocation: 'tab',    // ⌘/Ctrl open target (tab/split/window); 'tab' preserves the historical background-new-tab fan-out. New key, no migration: Object.assign backfills
     showResultBoard: true,     // ON: desktop results board beside the results
     resultBoardListWidthPx: DEFAULT_LIST_WIDTH_PX, // the 640px list; the board gets the extra width. settingsFromPersisted repairs it
+    resultBoardHeatScale: DEFAULT_HEAT_SCALE, // green up to 20 min, blue from 60 min. New key, no migration: settingsFromPersisted repairs it
     attentionMarkers: [...DEFAULT_ATTENTION_MARKERS], // the 7 shape rules. New key, no migration: settingsFromPersisted seeds it only when absent
     similarNotesMode: DEFAULT_SIMILARITY_MODE, // similar-notes panel: best-chunk match. New key, no migration: settingsFromPersisted repairs it
     similarNotesGraphTuning: { ...DEFAULT_CLUSTER_GRAPH_OPTIONS }, // the panel's own copy of the map knobs. New nested key, no migration: completed field by field
@@ -1007,6 +1014,7 @@ export function settingsFromPersisted(raw: Partial<SeekerSettings>): SeekerSetti
     // Object.assign is shallow: a persisted partial tuning object would replace the
     // default one wholesale and leave fields undefined, so complete it per field.
     settings.resultBoardListWidthPx = listWidthFromPersisted(raw.resultBoardListWidthPx);
+    settings.resultBoardHeatScale = heatScaleFromPersisted(raw.resultBoardHeatScale);
     settings.attentionMarkers = attentionMarkersFromPersisted(raw.attentionMarkers);
     settings.similarNotesGraphTuning = completeClusterGraphOptions(raw.similarNotesGraphTuning);
     settings.similarNotesMode = isSimilarityMode(raw.similarNotesMode) ? raw.similarNotesMode : DEFAULT_SIMILARITY_MODE;
