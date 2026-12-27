@@ -14,6 +14,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { TFile } from 'obsidian';
 import { Scenario, FakeVault } from './test-harness/scenario';
 import SeekerPlugin from './main';
+import type { QuietNotes } from './quiet-notes';
 import type { IndexStore } from './index-store';
 import type { SearchOrchestrator } from './search';
 
@@ -71,6 +72,7 @@ interface PluginInternals {
     orchestrator: SearchOrchestrator;
     logger: unknown;
     dirtyQueue: Set<string>;
+    quietNotes: QuietNotes;
     idleTimer: number | null;
     structTimer: number | null;
     startIndexMaintenance(boot: BootSidecarContext): void;
@@ -139,6 +141,7 @@ class ReopenedVault {
         for (const call of this.intervals?.mock.calls ?? []) window.clearInterval(call[0] as number);
         if (this.plugin?.idleTimer != null) window.clearTimeout(this.plugin.idleTimer);
         if (this.plugin?.structTimer != null) window.clearTimeout(this.plugin.structTimer);
+        this.plugin?.quietNotes.dispose();
         await this.scenario.teardown();
     }
 }
@@ -194,7 +197,7 @@ describe('boot reconcile waits for Obsidian to finish loading the vault', () => 
 
         await s.fullStartup();
 
-        expect([...s.plugin.dirtyQueue]).toEqual([]);
+        expect(s.plugin.dirtyQueue.size + s.plugin.quietNotes.size).toBe(0);
     });
 
     it('still queues a note created after layout ready', async () => {
@@ -203,7 +206,7 @@ describe('boot reconcile waits for Obsidian to finish loading the vault', () => 
 
         s.vault.create('new.md', 'a note written mid-session', T_MID_SESSION);
 
-        expect(s.plugin.dirtyQueue.has('new.md')).toBe(true);
+        expect(s.plugin.quietNotes.has('new.md')).toBe(true);
     });
 
     it('catches up notes edited, added and deleted while Obsidian was closed', async () => {

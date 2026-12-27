@@ -14,7 +14,7 @@ import { MarkdownChunker, cyrb53Hex } from './chunker';
 import { cleanDenseText, cleanDenseBody } from './dense-clean';
 import { extractBaseDocs } from './base-extractor';
 import { extractCanvasDocs } from './canvas-extractor';
-import { collectIndexableFiles } from './indexable-file';
+import { collectIndexableFiles, isIndexableFile } from './indexable-file';
 import { isIndexableImagePath, compareOcrQueue, type OcrQueueItem } from './image-file';
 import { IndexProgressEmitter, type IndexProgressListener } from './index-progress';
 import { OcrCache, ocrText, sha256Hex, type OcrEngine, type OcrRecord, type OcrResult } from './ocr-cache';
@@ -2114,44 +2114,59 @@ export class SearchOrchestrator {
         const live = this.indexableFiles().filter(f => this.shouldIndex(f.path));
         const livePaths = new Set(live.map(f => f.path));
 
-        // mtime advanced ≠ edited. An iCloud / Drive sync re-stamps a synced
-        // file's mtime without changing a byte — on iOS that fires every couple
-        // seconds, and keyed on mtime alone it re-embeds identical content
-        // forever (each embed blocks the mobile main thread → 1 fps, and the
-        // churn drives the jetsam crash-loop). classifyFileDelta confirms the
-        // bytes actually changed via the stored content hash before flagging
-        // dirty; we only pay the read+hash ('check-bytes') for files whose mtime
-        // moved, and the hash is a sync ~5 µs cyrb53, never the embedder, so it
-        // can't itself jank the UI.
         const dirty: string[] = [];
         for (const f of live) {
-            // A persistently-unreadable file (quarantineUnreadable) is excluded
-            // from dirty entirely while its backoff is live — otherwise its
-            // dropped record makes classifyFileDelta report 'dirty' forever (see
-            // the quarantine field comment), wedging every computeDelta caller.
-            if (this.isQuarantined(f.path)) continue;
-            const prev = stored.get(f.path);
-            let decision = classifyFileDelta(prev, f.stat.mtime, undefined, PLUGIN_VERSION);
-            if (decision === 'check-bytes') {
-                try {
-                    // contentFor hashes the bytes the right way per extension: cyrb53
-                    // over the text for md/base/canvas, sha256 over the binary for an
-                    // image (docs/research/image-ocr.md §5). An image's UNKNOWN OCR
-                    // state is irrelevant here — the delta keys on the BYTES, and
-                    // contentFor returns the hash even on a cache miss.
-                    decision = classifyFileDelta(prev, f.stat.mtime, (await this.contentFor(f, prev)).contentHash, PLUGIN_VERSION);
-                } catch {
-                    decision = 'dirty';   // unreadable → let the embed path decide
-                    this.quarantineUnreadable(f.path); // give it this one attempt, then back off
-                }
-            }
-            if (decision === 'dirty') dirty.push(f.path);
+            if (await this.isChangedSinceIndexed(f, stored.get(f.path))) dirty.push(f.path);
         }
         const deleted: string[] = [];
         for (const path of stored.keys()) {
             if (!livePaths.has(path)) deleted.push(path);
         }
         return { dirty, deleted };
+    }
+
+    // computeDelta's dirty test for a few known paths (live vault events): no walk over
+    // the whole vault. Paths that are gone or not indexable are left out.
+    async changedPaths(paths: string[]): Promise<string[]> {
+        const changed: string[] = [];
+        for (const path of paths) {
+            const f = this.app.vault.getAbstractFileByPath(path);
+            if (!(f instanceof TFile) || !isIndexableFile(f, this.settings) || !this.shouldIndex(path)) continue;
+            if (await this.isChangedSinceIndexed(f, await this.store.getFileRecord(path))) changed.push(path);
+        }
+        return changed;
+    }
+
+    // mtime advanced ≠ edited. An iCloud / Drive sync re-stamps a synced
+    // file's mtime without changing a byte — on iOS that fires every couple
+    // seconds, and keyed on mtime alone it re-embeds identical content
+    // forever (each embed blocks the mobile main thread → 1 fps, and the
+    // churn drives the jetsam crash-loop). classifyFileDelta confirms the
+    // bytes actually changed via the stored content hash before flagging
+    // dirty; we only pay the read+hash ('check-bytes') for files whose mtime
+    // moved, and the hash is a sync ~5 µs cyrb53, never the embedder, so it
+    // can't itself jank the UI.
+    private async isChangedSinceIndexed(f: TFile, prev: FileRecord | undefined): Promise<boolean> {
+        // A persistently-unreadable file (quarantineUnreadable) is excluded
+        // from dirty entirely while its backoff is live — otherwise its
+        // dropped record makes classifyFileDelta report 'dirty' forever (see
+        // the quarantine field comment), wedging every computeDelta caller.
+        if (this.isQuarantined(f.path)) return false;
+        let decision = classifyFileDelta(prev, f.stat.mtime, undefined, PLUGIN_VERSION);
+        if (decision === 'check-bytes') {
+            try {
+                // contentFor hashes the bytes the right way per extension: cyrb53
+                // over the text for md/base/canvas, sha256 over the binary for an
+                // image (docs/research/image-ocr.md §5). An image's UNKNOWN OCR
+                // state is irrelevant here — the delta keys on the BYTES, and
+                // contentFor returns the hash even on a cache miss.
+                decision = classifyFileDelta(prev, f.stat.mtime, (await this.contentFor(f, prev)).contentHash, PLUGIN_VERSION);
+            } catch {
+                decision = 'dirty';   // unreadable → let the embed path decide
+                this.quarantineUnreadable(f.path); // give it this one attempt, then back off
+            }
+        }
+        return decision === 'dirty';
     }
 
     // ── Heal a version-mismatched index WITHOUT a full re-embed, when it is provably
