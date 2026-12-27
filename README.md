@@ -163,13 +163,13 @@ Under **Settings → Seeker → Folder aliases** you can map a short folder word
 
 ### Search aliases
 
-Under **Settings → Seeker → Search aliases** you can give a short word a longer search text. With `cth` → `comm-to-human/`, type `cth` and press `Ctrl+Space`: the word is replaced by the `comm-to-human/` folder filter, shown as a removable pill. The search text can be any filter (`#project`, `f:budget`, `after:7d`), several of them, or plain words. Capitals in the alias don't matter.
+Under **Settings → Seeker → Search aliases** you can give a short word a longer search text. With `cth` → `comm-to-human/`, type `cth` and press `Tab` or `Ctrl+Space`: the word is replaced by the `comm-to-human/` folder filter, shown as a removable pill. The search text can be any filter (`#project`, `f:budget`, `after:7d`), several of them, or plain words. Capitals in the alias don't matter.
 
 For notes you opened today, add `today` → `opened-after:0d`: `0d` means since the start of today, counted on the day you use the alias. `week` → `opened-after:7d` gives the last 7 days. By default, `opened-after:` also lists notes modified in that time (see [Filters](#filters)).
 
-Without `Ctrl+Space`, the alias stays a normal search word.
+Until you press one of these keys, the alias stays a normal search word. If you have moved into the suggestion list (arrow keys or pointer), `Tab` accepts the highlighted suggestion instead.
 
-On a Mac, `Ctrl+Space` may be taken by the system to switch the keyboard language. Turn that shortcut off in the macOS keyboard settings to use it here.
+On a Mac, `Ctrl+Space` may be taken by the system to switch the keyboard language. `Tab` works without any change. To use `Ctrl+Space` here, turn that shortcut off in the macOS keyboard settings.
 
 ## Exact file names
 

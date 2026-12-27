@@ -146,7 +146,7 @@ export interface PillQueryFieldCallbacks {
     // Does this tag bind to a real vault tag (exact or hierarchical parent)?
     // Drives the warn-pill state for a `tag:` that matches nothing.
     validateTag: (tag: string) => boolean;
-    // The user's search aliases, read on each Ctrl+Space.
+    // The user's search aliases, read on each Ctrl+Space or Tab.
     searchAliases: () => readonly SearchAlias[];
 }
 
@@ -1084,7 +1084,7 @@ export class PillQueryField {
         this.refresh();
     }
 
-    // Ctrl+Space: false when no alias word ends at the caret.
+    // Ctrl+Space or Tab: false when no alias word ends at the caret.
     private expandSearchAlias(): boolean {
         const before = textBeforeCaret(this.editEl);
         if (before === null) return false;
@@ -1346,6 +1346,9 @@ export class PillQueryField {
             return;
         }
         if (e.key === 'Tab') {
+            // A typed alias beats the menu and the ghost, unless the user moved
+            // into the menu. Shift+Tab stays plain focus navigation.
+            if (!e.shiftKey && !this.menuEngaged && this.expandSearchAlias()) { e.preventDefault(); return; }
             if (openSugg) { e.preventDefault(); this.accept(this.sugg.items[this.sugg.active]); return; }
             if (this.ghost) {
                 e.preventDefault();

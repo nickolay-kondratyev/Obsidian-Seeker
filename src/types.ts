@@ -736,7 +736,7 @@ export interface SeekerSettings {
     // never mutated (DEFAULT_SETTINGS holds a shared one).
     folderAliases: FolderAlias[];
 
-    // Search aliases (search-alias.ts): Ctrl+Space in the search box replaces the
+    // Search aliases (search-alias.ts): Ctrl+Space or Tab in the search box replaces the
     // alias word before the cursor with its search text (`cth` → `comm-to-human/`).
     // Edited in the settings tab's "Search aliases" section. Absent → []; replaced
     // on save, never mutated (DEFAULT_SETTINGS holds a shared one).

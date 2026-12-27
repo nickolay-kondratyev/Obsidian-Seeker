@@ -109,7 +109,7 @@ One serial spec, one Obsidian launch, plugin DEFAULT settings (no `data.json`):
 - **e7.** The settings tab shows the default direct-match rule row (after the stats-driven
   re-render) and saves `settings-direct-matches.png` for a visual check.
 - **e7b.** Search aliases: an alias added in the settings, typed mid-text, turns into a folder pill
-  on Ctrl+Space and the caret stays where the alias was.
+  on Ctrl+Space (and on Tab) and the caret stays where the alias was.
 - **e1f.** Word filter: `f:` turns into a pill that holds the caret; Space leaves it, ← from the
   text start or a click edits it in place, Escape ends the edit only, Backspace removes it when empty.
 - **e1g.** A click on another word-filter pill moves the edit there; a click on the edited pill's label keeps it.

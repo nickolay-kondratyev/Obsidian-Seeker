@@ -1,4 +1,4 @@
-// Search aliases: a short word that Ctrl+Space in the search box replaces with a
+// Search aliases: a short word that Ctrl+Space or Tab in the search box replaces with a
 // longer search text, usually a filter (`cth` → `comm-to-human/`).
 //
 // Unlike a folder alias (folder-filter.ts), which widens a folder filter while the

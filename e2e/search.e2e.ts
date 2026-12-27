@@ -1763,7 +1763,7 @@ async function blockSearch(): Promise<() => Promise<void>> {
 	}, PLUGIN_ID);
 }
 
-test("e7b. search aliases: an alias added in the settings expands into a filter pill on Ctrl+Space", async ({}, testInfo) => {
+test("e7b. search aliases: an alias added in the settings expands into a filter pill on Ctrl+Space and Tab", async ({}, testInfo) => {
 	const folder = path.posix.dirname(FOLDER_NOTE_NOTES.folderNote);
 	const rows = page.locator(".seeker-search-alias");
 	// GIVEN an alias added in the settings
@@ -1788,6 +1788,10 @@ test("e7b. search aliases: an alias added in the settings expands into a filter 
 		await page.keyboard.type("x");
 		await expect(page.locator(SEEKER_DOM.edit)).toHaveText("one x two");
 		await page.locator(SEEKER_DOM.modal).screenshot({ path: testInfo.outputPath("search-alias-expanded.png") });
+		// AND Tab expands it too
+		await page.keyboard.type(" efn");
+		await page.keyboard.press("Tab");
+		await expect(page.locator(".seeker-pill-folder")).toHaveCount(2);
 	} finally {
 		await closeModal();
 	}

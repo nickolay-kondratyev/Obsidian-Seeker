@@ -928,7 +928,7 @@ export class SeekerSettingTab extends PluginSettingTab {
     private renderSearchAliases(containerEl: HTMLElement): void {
         new Setting(containerEl).setName('Search aliases').setHeading();
         const intro = containerEl.createDiv({ cls: 'setting-item-description seeker-search-alias-intro' });
-        intro.createDiv({ text: 'Type an alias in the search box and press Ctrl+Space to replace it with its search text. Filters in that text become active. Examples to copy:' });
+        intro.createDiv({ text: 'Type an alias in the search box and press Tab or Ctrl+Space to replace it with its search text. Filters in that text become active. Examples to copy:' });
         const examples = intro.createEl('ul');
         for (const { alias, expansion, meaning } of SEARCH_ALIAS_EXAMPLES) {
             const item = examples.createEl('li');
