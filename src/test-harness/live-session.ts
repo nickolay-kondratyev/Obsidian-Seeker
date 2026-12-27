@@ -6,12 +6,12 @@ import type { TFile } from 'obsidian';
 import { Scenario, FakeVault, encodeImage, fakeOcrEngine } from './scenario';
 import SeekerPlugin from '../main';
 import type { OpenHistoryStore } from '../open-history';
-import type { QuietNotes } from '../quiet-notes';
 
 const INDEX_DIR = 'idx';
 const T_INDEXED = 1000;
 const T_CHANGED = 2000;
-export const QUIET_MS = 5000;
+// Longer than the plugin's short timer for deletes and moves, far below its idle time for edits.
+export const STRUCTURAL_FLUSH_WAIT_MS = 5000;
 // Longer than the chain of IndexedDB reads between a timer and the flush it starts.
 const IDLE_TURNS_TO_SETTLE = 50;
 
@@ -54,10 +54,7 @@ interface PluginInternals {
     deletedQueue: Set<string>;
     idleTimer: number | null;
     structTimer: number | null;
-    quietNotes: QuietNotes;
     flushing: boolean;
-    onQueryInFlight(inFlight: boolean): void;
-    ensureModelLoaded(): Promise<void>;
     catchUpRunning: boolean;
     registerDomEvent(el: unknown, type: string, cb: () => void): void;
     wireIncrementalIndexing(): void;
@@ -114,19 +111,10 @@ export class LiveSession {
     }
     private async created(path: string): Promise<void> {
         this.vault.events.emit('create', this.file(path));
-        await this.wait(QUIET_MS);
+        await this.flushNow();
     }
-    // Someone writes the file; Obsidian announces it. Nothing is drained.
-    write(path: string, body: string): void {
-        const event = this.vault.getAbstractFileByPath(path) ? 'modify' : 'create';
-        this.vault.write(path, body, ++this.lastMtime);
-        this.vault.events.emit(event, this.file(path));
-    }
-    // The file's time changes, its text does not (sync tools do this).
-    restamp(path: string): void {
-        this.vault.touch(path, ++this.lastMtime);
-        this.vault.events.emit('modify', this.file(path));
-    }
+    // The user types in the open note. Nothing is drained.
+    write(path: string, body: string): void { this.vault.write(path, body, ++this.lastMtime); }
     // Deleted without draining.
     unlink(path: string): void {
         const file = this.file(path);
@@ -169,6 +157,13 @@ export class LiveSession {
         this.vault.events.emit('rename', this.file(to), from);
         await this.flushNow();
     }
+    // Renamed without draining, while it is the open note.
+    renameOpenNote(from: string, to: string, body: string): void {
+        this.vault.remove(from);
+        this.vault.write(to, body, ++this.lastMtime);
+        this.workspace.active = this.file(to);
+        this.vault.events.emit('rename', this.file(to), from);
+    }
     openNote(path: string): void {
         this.workspace.active = this.file(path);
         this.workspace.emit('active-leaf-change');
@@ -178,7 +173,6 @@ export class LiveSession {
     async editNoteThenOpen(path: string, body: string, next: string): Promise<void> {
         this.openNote(path);
         this.vault.write(path, body, T_CHANGED);
-        this.vault.events.emit('modify', this.file(path));
         this.openNote(next);
         await vi.waitFor(() => { expect(this.plugin.dirtyQueue.has(path)).toBe(true); });
         await this.flushNow();
@@ -196,7 +190,6 @@ export class LiveSession {
     async teardown(): Promise<void> {
         if (this.plugin.idleTimer != null) window.clearTimeout(this.plugin.idleTimer);
         if (this.plugin.structTimer != null) window.clearTimeout(this.plugin.structTimer);
-        this.plugin.quietNotes.dispose();
         vi.useRealTimers();
         vi.unstubAllGlobals();
         await this.openHistory.dispose();

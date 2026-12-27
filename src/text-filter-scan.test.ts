@@ -4,7 +4,7 @@
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { Platform, type App } from 'obsidian';
+import type { App } from 'obsidian';
 import { Scenario } from './test-harness/scenario';
 import { SeekerSearchModal } from './search-modal';
 import { DEFAULT_SETTINGS } from './types';
@@ -89,59 +89,6 @@ describe('GIVEN a text filter over the whole vault', () => {
             : s.orch.lateInstantResults('filter:marigold', 10, abort.signal);
         await expect(outcome).rejects.toThrow('aborted');
         expect(read).toHaveBeenCalledTimes(1);
-    });
-
-    it('WHEN the query is already superseded THEN no bulk read starts', async () => {
-        const { chunkTexts } = s.orch as unknown as { chunkTexts: { loadInBulk(): Promise<void> } };
-        const bulk = vi.spyOn(chunkTexts, 'loadInBulk');
-        await s.orch.search('filter:marigold', 10, undefined, AbortSignal.abort()).catch(() => {});
-        expect(bulk).not.toHaveBeenCalled();
-    });
-});
-
-describe('GIVEN a text filter that already ran', () => {
-    const readIds = (read: ReturnType<typeof spyReads>) => read.mock.calls.flatMap(([ids]) => ids);
-    const pathsRead = (read: ReturnType<typeof spyReads>) => {
-        const pathOf = new Map(internals().frameCache.orderedChunks.map(c => [c.chunk_id, c.note_path]));
-        return [...new Set(readIds(read).map(id => pathOf.get(id)))];
-    };
-    // Without the result rows' own reads, which come after the scan.
-    const scanReads = async (query: string) => {
-        const read = spyReads();
-        await s.orch.lateInstantResults(query);
-        return pathsRead(read);
-    };
-
-    beforeEach(async () => { await s.orch.search('filter:marigold'); });
-    afterEach(() => { Platform.isMobile = false; });
-
-    it.each(['filter:thistle', '-thistle'])('WHEN %s follows THEN no body is read again', async query => {
-        expect(await scanReads(query)).toEqual([]);
-    });
-
-    it('WHEN a note was edited THEN only its text is read, and judged as it is now', async () => {
-        s.vault.write(OTHER_WORK, '---\nstatus: open\n---\nthistle now\n', MTIME + 1);
-        await s.reconcile();
-        await vi.waitFor(() => { expect(internals().warming).toBe(false); });
-        expect(await scanReads('filter:marigold')).toEqual([OTHER_WORK]);
-        expect(await found('path:"Work/*" filter:marigold')).toEqual([SPLIT]);
-        expect(await found('path:"Work/*" filter:thistle')).toEqual([OTHER_WORK, SPLIT]);
-    });
-
-    it('WHEN the device is a phone THEN bodies are read again, not kept', async () => {
-        Platform.isMobile = true;
-        expect((await scanReads('filter:thistle')).length).toBe(PLAIN_COUNT + 2);
-    });
-});
-
-describe('GIVEN the search log', () => {
-    it('WHEN a text filter ran THEN its entry says how much text was judged', async () => {
-        const { entry } = await s.orch.search('path:"Work/*" filter:marigold');
-        expect(entry.textScan).toEqual({ candidateNotes: 2, candidateChunks: 2, readMs: expect.any(Number), matchMs: expect.any(Number) });
-    });
-
-    it('WHEN the query has no text filter THEN the entry has no scan', async () => {
-        expect((await s.orch.search('path:"Work/*"')).entry.textScan).toBeUndefined();
     });
 });
 

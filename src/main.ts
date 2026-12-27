@@ -62,7 +62,6 @@ import { collectPlatformInfo, isMobilePlatform, resolveDevice, recordResolvedBac
 import { shouldWarn, buildReindexWarningNotice, detectLinuxPackaging, readProcessEnv } from './backend-warning';
 import { CompositorPacer } from './pacer';
 import { shouldUnloadEmbedder, type UnloadGateState } from './embedder-lifecycle';
-import { QuietNotes } from './quiet-notes';
 import { drainCatchUp, CATCHUP_MAX_FILES_PER_BURST, CATCHUP_BURST_BUDGET_MS } from './catchup';
 import { TaskContextTracker, type TaskContext } from './task-context';
 import { isIndexableFile } from './indexable-file';
@@ -91,14 +90,6 @@ const CPU_INDEXING_WARNING_MS = 30_000;
 // dead search result is jarring). See wireIncrementalIndexing.
 const IDLE_FLUSH_MS = 5 * 60 * 1000;
 const STRUCT_FLUSH_MS = 1500;
-// Notes changed outside the editor (agents, git, sync) and new notes: re-index after this
-// long without a write to the note; it waits at most the second constant longer for other
-// notes that are still being written, so that a bulk write is one batch (quiet-notes.ts).
-const EXTERNAL_CHANGE_QUIET_MS = 5000;
-const EXTERNAL_CHANGE_MAX_BATCH_WAIT_MS = 10_000;
-// Obsidian saves an edit up to 2 s after the last key, so the user's own last save can land
-// just after they left the note. A write in this window still counts as their edit.
-const LEFT_NOTE_SAVE_MS = 3000;
 
 // Mobile-only embedder unload (see maybeUnloadEmbedder). After this long with no
 // model use in a quiescent state, tear down the iframe to release its ~240 MB
@@ -277,21 +268,6 @@ export default class SeekerPlugin extends Plugin {
     private dirtyQueue = new Set<string>();
     private deletedQueue = new Set<string>();
     private lastActiveFile: TFile | null = null;
-    // The note left last, and when: see LEFT_NOTE_SAVE_MS.
-    private leftNote: { path: string; at: number } | null = null;
-    // The active note, once it was written to since the user arrived (or since the last
-    // background flush). Read through noteBeingEdited().
-    private editedActivePath: string | null = null;
-    private readonly quietNotes = new QuietNotes({
-        quietMs: EXTERNAL_CHANGE_QUIET_MS,
-        maxBatchWaitMs: EXTERNAL_CHANGE_MAX_BATCH_WAIT_MS,
-        now: () => Date.now(),
-        timers: {
-            setTimeout: (fn, ms) => window.setTimeout(fn, ms),
-            clearTimeout: (handle) => window.clearTimeout(handle),
-        },
-        onQuiet: (paths) => { void this.flushQuietNotes(paths); },
-    });
     private idleTimer: number | null = null;   // 5-min debounce for edits
     private structTimer: number | null = null;  // short debounce for deletes/moves
     private lastModelUseAt = 0;                  // epoch ms of the last ensureModelLoaded; drives the idle-unload timer (mobile)
@@ -914,7 +890,6 @@ export default class SeekerPlugin extends Plugin {
         if (this.onPageHide) window.removeEventListener('pagehide', this.onPageHide);
         if (this.idleTimer != null) window.clearTimeout(this.idleTimer);
         if (this.structTimer != null) window.clearTimeout(this.structTimer);
-        this.quietNotes.dispose();
         // vault/workspace events and the window 'blur' DOM event are registered
         // via registerEvent/registerDomEvent, so Obsidian tears them down for us.
     }
@@ -1012,7 +987,7 @@ export default class SeekerPlugin extends Plugin {
             queryActive: this.indexingBlocked,
             running: this.flushing || this.catchUpRunning || this.driftRecoveryRunning,
             pending: this.catchUpPending || this.driftRecoveryPending
-                || this.dirtyQueue.size > 0 || this.deletedQueue.size > 0 || this.quietNotes.size > 0
+                || this.dirtyQueue.size > 0 || this.deletedQueue.size > 0
                 || this.idleTimer != null || this.structTimer != null,
         };
         if (!shouldUnloadEmbedder(reason, gate)) return;
@@ -1533,13 +1508,9 @@ export default class SeekerPlugin extends Plugin {
     //     debounce.
     //   - Backgrounding (visibilitychange:hidden / pagehide / window blur) flushes
     //     immediately — the last safe write window on iOS.
-    //   - A write to a note that is NOT the active one (agent, git, sync, another
-    //     plugin), and every new note, is indexed once that note has been quiet for
-    //     EXTERNAL_CHANGE_QUIET_MS (quiet-notes.ts). Writes to the active note are
-    //     left to the two triggers above, whoever made them.
-    //   - Deletes/renames are discrete structural events with no blur equivalent, so
-    //     we watch them directly; a rename is drop-old + index-new, which makes a
-    //     move into an ignored folder a soft-delete.
+    //   - Deletes/renames/creates are discrete structural events with no blur
+    //     equivalent, so we watch them directly; a rename is drop-old + index-new,
+    //     which makes a move into an ignored folder a soft-delete.
     //   - A BULK flush (> BULK_DELTA_THRESHOLD dirty files = a paste / vault sync /
     //     git checkout, not an edit) is a mini-reindex: progress shows on a Notice,
     //     a live query preempts the embed (shouldContinue), a cold DESKTOP model is
@@ -1560,32 +1531,24 @@ export default class SeekerPlugin extends Plugin {
         this.registerEvent(this.app.workspace.on('active-leaf-change', () => {
             const left = this.lastActiveFile;
             this.lastActiveFile = this.app.workspace.getActiveFile();
-            if (left && left.path !== this.lastActiveFile?.path) {
-                this.leftNote = { path: left.path, at: Date.now() };
-                this.editedActivePath = null;
-            }
             if (left) void this.enqueueIfDirty(left);
         }));
 
+        // Structural events — discrete, rare, no blur equivalent.
         // `create` only after layout ready: while the vault loads, Obsidian fires it
         // for EVERY existing file (obsidian.d.ts Vault.on('create')), which would
         // queue the whole vault. A note genuinely created before then is caught by
-        // the boot reconcile, which also waits for layout ready; so is a `modify`.
+        // the boot reconcile, which also waits for layout ready.
         this.app.workspace.onLayoutReady(() => {
             if (this.unloading) return;
             this.registerEvent(this.app.vault.on('create', (f) => {
-                if (f instanceof TFile && isIndexableFile(f, this.settings)) this.waitForQuiet(f.path);
-            }));
-            this.registerEvent(this.app.vault.on('modify', (f) => {
-                if (f instanceof TFile && isIndexableFile(f, this.settings)) this.onNoteWritten(f.path);
+                if (f instanceof TFile && isIndexableFile(f, this.settings)) { this.dirtyQueue.add(f.path); this.scheduleFlush(); }
             }));
         });
-        // Structural events — discrete, rare, no blur equivalent.
         this.registerEvent(this.app.vault.on('delete', (f) => {
             if (!(f instanceof TFile) || !isIndexableFile(f, this.settings)) return;
             this.deletedQueue.add(f.path);
             this.dirtyQueue.delete(f.path);
-            this.quietNotes.forget(f.path);
             this.flushStructuralSoon();
         }));
         this.registerEvent(this.app.vault.on('rename', (f, oldPath) => {
@@ -1594,7 +1557,6 @@ export default class SeekerPlugin extends Plugin {
             // the archive/un-archive outcome by destination.
             this.deletedQueue.add(oldPath);
             this.dirtyQueue.delete(oldPath);
-            this.quietNotes.forget(oldPath);
             if (f instanceof TFile && isIndexableFile(f, this.settings)) this.dirtyQueue.add(f.path);
             this.flushStructuralSoon();
         }));
@@ -1748,63 +1710,6 @@ export default class SeekerPlugin extends Plugin {
         // when its diff finds changes; warmCaches's `warming` guard dedups the two.
     }
 
-    private onNoteWritten(path: string): void {
-        if (path === this.app.workspace.getActiveFile()?.path) {
-            this.editedActivePath = path;   // indexed when the user leaves it, or on background
-        } else if (this.leftNote?.path === path && Date.now() - this.leftNote.at < LEFT_NOTE_SAVE_MS) {
-            this.dirtyQueue.add(path);
-            this.scheduleFlush();
-        } else {
-            this.waitForQuiet(path);
-        }
-    }
-
-    private waitForQuiet(path: string): void {
-        // Deleted and written again (how some tools save a file): not deleted any more. Its
-        // old text stays searchable until the new text replaces it.
-        this.deletedQueue.delete(path);
-        this.quietNotes.touch(path);
-    }
-
-    // The active note while the user has unindexed edits in it: background work must not
-    // embed it mid-thought. Leaving the note or a background flush ends that.
-    private noteBeingEdited(): string | null {
-        const active = this.app.workspace.getActiveFile()?.path ?? null;
-        return active === this.editedActivePath ? active : null;
-    }
-
-    // Index notes that became quiet: ONLY these, not the edits waiting out their idle window.
-    private async flushQuietNotes(paths: string[]): Promise<void> {
-        const queued = await this.queueChanged(paths);
-        if (this.unloading) return;
-        // Judged after the await: the user may open a note, or a writer resume, meanwhile.
-        const active = this.app.workspace.getActiveFile()?.path;
-        // The user opened it meanwhile: from now on it has an edited note's timing.
-        if (queued.some(p => p === active)) this.scheduleFlush();
-        const changed = queued.filter(p => p !== active && !this.quietNotes.has(p));
-        if (changed.length === 0) return;
-        if (this.flushing) {
-            // Wait for the running flush; what becomes quiet meanwhile joins this batch.
-            for (const p of changed) this.quietNotes.touch(p);
-            return;
-        }
-        await this.drain(changed, []);
-    }
-
-    // Queue the paths whose content differs from the index (sync tools re-stamp files without
-    // changing them), and return them. Queued, so that a failed flush leaves them for the next.
-    private async queueChanged(paths: string[]): Promise<string[]> {
-        if (paths.length === 0 || !this.orchestrator) return [];
-        let changed = paths;
-        try {
-            changed = await this.orchestrator.changedPaths(paths);
-        } catch (e) {
-            await this.logger.appendError('queueChanged', e).catch(() => {});
-        }
-        for (const p of changed) this.dirtyQueue.add(p);
-        return changed;
-    }
-
     // Enqueue a note for re-index only if it actually changed since we last
     // indexed it (the mtime guard) — so navigating through notes to READ them
     // never triggers an embed. One quick IDB read per note-leave.
@@ -1833,7 +1738,7 @@ export default class SeekerPlugin extends Plugin {
     // rather than waiting out the 5-min edit window (a dead result is jarring).
     private flushStructuralSoon(): void {
         if (this.structTimer != null) window.clearTimeout(this.structTimer);
-        this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.flushDirty(); }, STRUCT_FLUSH_MS);
+        this.structTimer = window.setTimeout(() => { this.structTimer = null; void this.flushDirty('structural'); }, STRUCT_FLUSH_MS);
     }
 
     // Backgrounding flush: capture the note currently being edited (it may never
@@ -1841,9 +1746,10 @@ export default class SeekerPlugin extends Plugin {
     // reclaim the WebView.
     private flushOnBackground(): void {
         void this.openHistory?.flushNow();
-        this.editedActivePath = null;
         const active = this.app.workspace.getActiveFile();
-        const flushed = Promise.all([this.enqueueIfDirty(active), this.queueWaitingNotes()]).then(() => this.flushDirty());
+        const flushed = active
+            ? this.enqueueIfDirty(active).then(() => this.flushDirty())
+            : this.flushDirty();
         // Mobile: once the last-safe-window flush settles, free the model before
         // iOS can jetsam-kill the backgrounded WebView. Chained AFTER the flush so
         // the unload predicate sees its settled state (not a half-armed queue);
@@ -1852,17 +1758,20 @@ export default class SeekerPlugin extends Plugin {
         if (isMobilePlatform()) void flushed.then(() => this.maybeUnloadEmbedder('background')).catch(() => {});
     }
 
-    // Stop waiting for quiet: queue the waiting notes for the next flushDirty. During a
-    // flush they keep waiting, because that flush would not take them.
-    private async queueWaitingNotes(): Promise<void> {
-        if (!this.flushing) await this.queueChanged(this.quietNotes.takeAll());
+    // The queued note the user came back to, possibly mid-sentence: a delete elsewhere must
+    // not index it early, its own idle timer does that. Null when the index does not have it
+    // (new, or just renamed): waiting would keep it out of search.
+    private async noteOpenAgain(): Promise<string | null> {
+        const active = this.app.workspace.getActiveFile()?.path;
+        if (!active || !this.dirtyQueue.has(active)) return null;
+        return await this.store.getFileRecord(active) ? active : null;
     }
 
     // Drain the dirty/deleted queues through one reindexDelta. Deletes/moves
     // always apply (model-free structural phase); the embed half runs now on
     // desktop or a warm model, and defers on a cold mobile model (the edit's old
     // version stays searchable and the post-serve catch-up re-embeds it).
-    private async flushDirty(): Promise<void> {
+    private async flushDirty(cause: 'edits' | 'structural' = 'edits'): Promise<void> {
         if (this.flushing || !this.orchestrator) {
             // A timer fired while a flush was already running (the in-progress flush
             // snapshotted BEFORE these items, so they need their own cycle). Re-arm
@@ -1876,23 +1785,20 @@ export default class SeekerPlugin extends Plugin {
             }
             return;
         }
-        // The note being edited stays queued; leaving it or a background flush takes it.
-        const editing = this.noteBeingEdited();
-        await this.drain([...this.dirtyQueue].filter(p => p !== editing), [...this.deletedQueue]);
-    }
-
-    // One flush of exactly these paths. The caller has checked that none is running.
-    private async drain(dirty: string[], deleted: string[]): Promise<void> {
-        if (!this.orchestrator || (dirty.length === 0 && deleted.length === 0)) return;
+        if (this.dirtyQueue.size === 0 && this.deletedQueue.size === 0) return;
         this.flushing = true;
         // Span the whole drain: the incremental path was the biggest un-wrapped
         // jank source (issue #5 — all its long tasks logged as 'idle').
         this.pushTaskContext('indexing');
         const orchestrator = this.orchestrator;
         try {
+            const waiting = cause === 'structural' ? await this.noteOpenAgain() : null;
+            const dirty = [...this.dirtyQueue].filter(p => p !== waiting);
+            const deleted = [...this.deletedQueue];
+            if (dirty.length === 0 && deleted.length === 0) return;
             // Snapshot each dirty file's mtime so the cleanup below can tell "this
             // exact version was flushed" from "re-edited during the await". A re-edit
-            // bumps the mtime and re-adds the path; a blind delete
+            // bumps the mtime and enqueueIfDirty re-adds the path; a blind delete
             // would then clobber that second edit (lost until reconcileOnLoad).
             // -1 = the file vanished (deleted/moved) — handled via deletedQueue.
             const dirtyMtimes = new Map<string, number>();
@@ -1905,8 +1811,7 @@ export default class SeekerPlugin extends Plugin {
             // jetsam rule). Desktop: additionally defer a BULK cold flush — a
             // background paste/sync shouldn't force a ~250 MB model load; treat it
             // like reconcileOnLoad and let the first search drive the embed. A small
-            // cold delta (a user edit or an outside write) still loads, so that it
-            // is searchable without waiting for a search.
+            // cold delta still loads, because the user is actively in that note.
             const coldMobile = isMobilePlatform() && !this.embedder.loaded;
             const coldDesktopBulk = !isMobilePlatform() && !this.embedder.loaded && bulk;
             // Peer-ahead grind-stop (mobile): a newer-version peer index exists that this
@@ -2229,12 +2134,7 @@ export default class SeekerPlugin extends Plugin {
             this.pushTaskContext('catchup');
             try {
                 const { pending } = await drainCatchUp({
-                    computeDelta: async () => {
-                        const { dirty, deleted } = await orchestrator.computeDelta();
-                        const editing = this.noteBeingEdited();
-                        // Notes still waiting for quiet are left to quietNotes (possibly half-written).
-                        return { dirty: dirty.filter(p => p !== editing && !this.quietNotes.has(p)), deleted };
-                    },
+                    computeDelta: () => orchestrator.computeDelta(),
                     reindexDelta: (d, del, opts) => orchestrator.reindexDelta(d, del, opts),
                     isHidden: () => activeDocument.hidden,
                     isSearchActive: () => this.indexingBlocked,

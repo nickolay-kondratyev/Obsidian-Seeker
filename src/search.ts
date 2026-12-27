@@ -8,13 +8,13 @@
 
 import type { App, DataAdapter } from 'obsidian';
 import { Notice, TFile } from 'obsidian'; // value imports: reindexDelta uses `instanceof TFile`; the quota gate toasts
-import type { Chunk, ChunkMeta, ScoredChunk, SearchEntry, TextScanTiming, QueryKind, IndexCompleteEntry, IndexProgressEntry, ResetEntry, DeltaApplyEntry, QueryFilters, FilterContext, SeekerSettings, MemorySnapshot } from './types';
+import type { Chunk, ChunkMeta, ScoredChunk, SearchEntry, QueryKind, IndexCompleteEntry, IndexProgressEntry, ResetEntry, DeltaApplyEntry, QueryFilters, FilterContext, SeekerSettings, MemorySnapshot } from './types';
 import { snapshotMemory, memoryDelta, distributionStats } from './types';
 import { MarkdownChunker, cyrb53Hex } from './chunker';
 import { cleanDenseText, cleanDenseBody } from './dense-clean';
 import { extractBaseDocs } from './base-extractor';
 import { extractCanvasDocs } from './canvas-extractor';
-import { collectIndexableFiles, isIndexableFile } from './indexable-file';
+import { collectIndexableFiles } from './indexable-file';
 import { isIndexableImagePath, compareOcrQueue, type OcrQueueItem } from './image-file';
 import { IndexProgressEmitter, type IndexProgressListener } from './index-progress';
 import { OcrCache, ocrText, sha256Hex, type OcrEngine, type OcrRecord, type OcrResult } from './ocr-cache';
@@ -51,7 +51,6 @@ import { CompositorPacer, cheapYield } from './pacer';
 import { isMobilePlatform, residentInt8Enabled } from './platform';
 import { BATCH_SIZING, rollingBatchFor } from './batch-sizing';
 import { parseQuery, unfinishedFilterAtEnd, type UnfinishedFilter, compileMatcher, filtersNeedNoIndex, filtersNeedNoteText, excludedNotePaths, notePathsWithAllPhrases, openedAfterActivityMs } from './query-parser';
-import { ChunkTexts } from './chunk-texts';
 import { termsRequiredByMention } from './mention-prefilter';
 import { chunkMentionsValue, compileDirectMatchRules, directMatchKeys, mergePinnedResults, selectDirectMatchRows, simpleSearchKeys, type DirectMatchKey, type DirectMatchRow } from './direct-match';
 import { filesNamed, leadingFileNameMatches } from './file-name-match';
@@ -141,8 +140,6 @@ const SIMPLE_SEARCH_BODY_BATCH = 256;
 // Chunk bodies the note-text filters read and judge per batch. Between batches the UI
 // gets its turn and a superseded scan stops.
 const TEXT_SCAN_BODY_BATCH = 256;
-// The longest a note-text scan holds the main thread (plus one batch).
-const TEXT_SCAN_MAX_BLOCK_MS = 30;
 
 // Search-log correlation id: timestamp + the query's first characters.
 // #tech-debt:tid_2466_e redacted reports do not hide the query text in this id.
@@ -297,8 +294,6 @@ export class SearchOrchestrator {
     // cold build — so the longtask observer can attribute their jank.
     private taskCtx: TaskContextTracker | null;
     private chunker = new MarkdownChunker();
-    // Desktop only: see notePathsPassingTextFilters.
-    private chunkTexts: ChunkTexts;
     // Live settings reference (the plugin mutates the same object on settings
     // change, so the orchestrator always reads current values). See types.ts.
     private settings: SeekerSettings;
@@ -412,7 +407,6 @@ export class SearchOrchestrator {
     constructor(app: App, store: IndexStore, embedder: LocalEmbedder, logger: SeekerLogger, settings: SeekerSettings, forensics: Forensics | null = null, indexDir: string | null = null, taskCtx: TaskContextTracker | null = null) {
         this.app = app;
         this.store = store;
-        this.chunkTexts = new ChunkTexts(store);
         this.embedder = embedder;
         this.logger = logger;
         this.settings = settings;
@@ -2114,59 +2108,44 @@ export class SearchOrchestrator {
         const live = this.indexableFiles().filter(f => this.shouldIndex(f.path));
         const livePaths = new Set(live.map(f => f.path));
 
+        // mtime advanced ≠ edited. An iCloud / Drive sync re-stamps a synced
+        // file's mtime without changing a byte — on iOS that fires every couple
+        // seconds, and keyed on mtime alone it re-embeds identical content
+        // forever (each embed blocks the mobile main thread → 1 fps, and the
+        // churn drives the jetsam crash-loop). classifyFileDelta confirms the
+        // bytes actually changed via the stored content hash before flagging
+        // dirty; we only pay the read+hash ('check-bytes') for files whose mtime
+        // moved, and the hash is a sync ~5 µs cyrb53, never the embedder, so it
+        // can't itself jank the UI.
         const dirty: string[] = [];
         for (const f of live) {
-            if (await this.isChangedSinceIndexed(f, stored.get(f.path))) dirty.push(f.path);
+            // A persistently-unreadable file (quarantineUnreadable) is excluded
+            // from dirty entirely while its backoff is live — otherwise its
+            // dropped record makes classifyFileDelta report 'dirty' forever (see
+            // the quarantine field comment), wedging every computeDelta caller.
+            if (this.isQuarantined(f.path)) continue;
+            const prev = stored.get(f.path);
+            let decision = classifyFileDelta(prev, f.stat.mtime, undefined, PLUGIN_VERSION);
+            if (decision === 'check-bytes') {
+                try {
+                    // contentFor hashes the bytes the right way per extension: cyrb53
+                    // over the text for md/base/canvas, sha256 over the binary for an
+                    // image (docs/research/image-ocr.md §5). An image's UNKNOWN OCR
+                    // state is irrelevant here — the delta keys on the BYTES, and
+                    // contentFor returns the hash even on a cache miss.
+                    decision = classifyFileDelta(prev, f.stat.mtime, (await this.contentFor(f, prev)).contentHash, PLUGIN_VERSION);
+                } catch {
+                    decision = 'dirty';   // unreadable → let the embed path decide
+                    this.quarantineUnreadable(f.path); // give it this one attempt, then back off
+                }
+            }
+            if (decision === 'dirty') dirty.push(f.path);
         }
         const deleted: string[] = [];
         for (const path of stored.keys()) {
             if (!livePaths.has(path)) deleted.push(path);
         }
         return { dirty, deleted };
-    }
-
-    // computeDelta's dirty test for a few known paths (live vault events): no walk over
-    // the whole vault. Paths that are gone or not indexable are left out.
-    async changedPaths(paths: string[]): Promise<string[]> {
-        const changed: string[] = [];
-        for (const path of paths) {
-            const f = this.app.vault.getAbstractFileByPath(path);
-            if (!(f instanceof TFile) || !isIndexableFile(f, this.settings) || !this.shouldIndex(path)) continue;
-            if (await this.isChangedSinceIndexed(f, await this.store.getFileRecord(path))) changed.push(path);
-        }
-        return changed;
-    }
-
-    // mtime advanced ≠ edited. An iCloud / Drive sync re-stamps a synced
-    // file's mtime without changing a byte — on iOS that fires every couple
-    // seconds, and keyed on mtime alone it re-embeds identical content
-    // forever (each embed blocks the mobile main thread → 1 fps, and the
-    // churn drives the jetsam crash-loop). classifyFileDelta confirms the
-    // bytes actually changed via the stored content hash before flagging
-    // dirty; we only pay the read+hash ('check-bytes') for files whose mtime
-    // moved, and the hash is a sync ~5 µs cyrb53, never the embedder, so it
-    // can't itself jank the UI.
-    private async isChangedSinceIndexed(f: TFile, prev: FileRecord | undefined): Promise<boolean> {
-        // A persistently-unreadable file (quarantineUnreadable) is excluded
-        // from dirty entirely while its backoff is live — otherwise its
-        // dropped record makes classifyFileDelta report 'dirty' forever (see
-        // the quarantine field comment), wedging every computeDelta caller.
-        if (this.isQuarantined(f.path)) return false;
-        let decision = classifyFileDelta(prev, f.stat.mtime, undefined, PLUGIN_VERSION);
-        if (decision === 'check-bytes') {
-            try {
-                // contentFor hashes the bytes the right way per extension: cyrb53
-                // over the text for md/base/canvas, sha256 over the binary for an
-                // image (docs/research/image-ocr.md §5). An image's UNKNOWN OCR
-                // state is irrelevant here — the delta keys on the BYTES, and
-                // contentFor returns the hash even on a cache miss.
-                decision = classifyFileDelta(prev, f.stat.mtime, (await this.contentFor(f, prev)).contentHash, PLUGIN_VERSION);
-            } catch {
-                decision = 'dirty';   // unreadable → let the embed path decide
-                this.quarantineUnreadable(f.path); // give it this one attempt, then back off
-            }
-        }
-        return decision === 'dirty';
     }
 
     // ── Heal a version-mismatched index WITHOUT a full re-embed, when it is provably
@@ -4150,7 +4129,7 @@ export class SearchOrchestrator {
     // judgedFileNameMatches share it, so a pinned note obeys exactly the filters a
     // ranked one does). Row i of the mask = row i of `frame`. Rejects with the signal's
     // reason when `signal` aborts during the note-text scan.
-    private async querySelectionMask(frame: SelectionRows, filters: QueryFilters | null, filterCtx: FilterContext, signal?: AbortSignal): Promise<Selection> {
+    private async querySelectionMask(frame: SelectionRows, filters: QueryFilters | null, filterCtx: FilterContext, signal?: AbortSignal): Promise<boolean[] | undefined> {
         const matcher = filters ? compileMatcher(filters, filterCtx) : null;
         // buildSelectionMask folds frame liveness (validRows) AND the inline
         // filter into one mask, so a single downstream `mask` carries BOTH to
@@ -4172,64 +4151,34 @@ export class SearchOrchestrator {
             // A delta can patch the frame during the scan: rows it appends were not
             // judged, and rows it tombstones are gone.
             const rowCount = frame.orderedChunks.length;
-            const { passing, timing } = await this.notePathsPassingTextFilters(candidateNotes(frame, mask), frame, filters, signal);
+            const passing = await this.notePathsPassingTextFilters(candidateNotes(frame, mask), filters, signal);
             mask = frame.orderedChunks.map((c, i) => i < rowCount && frame.validRows[i]
                 && (!mask || mask[i]) && passing.has(c.note_path ?? ''));
-            return { mask, textScan: timing };
         }
-        return { mask };
+        return mask;
     }
 
-    // Judges whole notes by their text. On desktop the bodies stay in memory after the first
-    // text filter (chunkTexts); on mobile each batch is read and dropped.
-    private async notePathsPassingTextFilters(notes: ReadonlyMap<string, ChunkMeta[]>, frame: SelectionRows, filters: QueryFilters, signal?: AbortSignal): Promise<{ passing: Set<string>; timing: TextScanTiming }> {
+    // Judges whole notes by their text. The frame is metadata-only, so the bodies are read
+    // on demand, in batches that never split a note.
+    private async notePathsPassingTextFilters(notes: ReadonlyMap<string, ChunkMeta[]>, filters: QueryFilters, signal?: AbortSignal): Promise<Set<string>> {
         const passing = new Set<string>();
-        const keepsTexts = !isMobilePlatform();
-        let candidateChunks = 0;
-        let readMs = 0;
-        let matchMs = 0;
-        const timedRead = async (read: Promise<void>): Promise<void> => {
-            const start = performance.now();
-            await read;
-            readMs += performance.now() - start;
-        };
-        signal?.throwIfAborted(); // the bulk read cannot be stopped once started
-        if (keepsTexts) await timedRead(this.chunkTexts.loadInBulk([...notes.values()].flat(), frame.orderedChunks));
-        let lastYield = performance.now();
         for (const chunks of wholeNoteBatches(notes, TEXT_SCAN_BODY_BATCH)) {
             signal?.throwIfAborted();
-            const texts = keepsTexts ? this.chunkTexts : new ChunkTexts(this.store);
-            await timedRead(texts.load(chunks));
-            // Bodies in memory never give the UI a turn by themselves.
-            if (performance.now() - lastYield > TEXT_SCAN_MAX_BLOCK_MS) {
-                await cheapYield();
-                lastYield = performance.now();
-            }
+            const bodyMap = await this.store.getBodiesMap(chunks.map(c => c.chunk_id));
             signal?.throwIfAborted();
-            const matchStart = performance.now();
-            const chunkById = new Map(chunks.map(c => [c.chunk_id, c]));
-            const getBody = (id: string): string | undefined => {
-                const chunk = chunkById.get(id);
-                return chunk && texts.body(chunk);
-            };
-            const excluded = excludedNotePaths(chunks, filters.exclude ?? [], getBody, texts.wordForms);
+            const getBody = (id: string): string | undefined => bodyMap.get(id);
+            const excluded = excludedNotePaths(chunks, filters.exclude ?? [], getBody);
             const required = filters.requiredPhrases
-                ? notePathsWithAllPhrases(chunks, filters.requiredPhrases, getBody, texts.wordForms) : null;
-            // A body deleted before it was read (note re-indexed) leaves its note unjudged:
+                ? notePathsWithAllPhrases(chunks, filters.requiredPhrases, getBody) : null;
+            // A body deleted during the scan (note re-indexed) leaves its note unjudged:
             // it must not pass `-term` on its title alone.
-            const unread = new Set(chunks.filter(c => texts.body(c) === undefined).map(c => c.note_path ?? ''));
+            const unread = new Set(chunks.filter(c => !bodyMap.has(c.chunk_id)).map(c => c.note_path ?? ''));
             for (const { note_path } of chunks) {
                 const path = note_path ?? '';
                 if (!unread.has(path) && !excluded.has(path) && (!required || required.has(path))) passing.add(path);
             }
-            candidateChunks += chunks.length;
-            matchMs += performance.now() - matchStart;
         }
-        const timing: TextScanTiming = {
-            candidateNotes: notes.size, candidateChunks,
-            readMs: parseFloat(readMs.toFixed(2)), matchMs: parseFloat(matchMs.toFixed(2)),
-        };
-        return { passing, timing };
+        return passing;
     }
 
     // The one public query entry (search modal, seeker:search CLI, open-top-result).
@@ -4325,7 +4274,7 @@ export class SearchOrchestrator {
         // A delta can patch the frame while the note text is read: judge and list one snapshot.
         const { orderedChunks, orderedIds, validRows, tombstoneCount } = rows;
         const snapshot: SelectionRows = { orderedChunks: [...orderedChunks], orderedIds: [...orderedIds], validRows: [...validRows], tombstoneCount };
-        const { mask } = await this.querySelectionMask(snapshot, filters, filterCtx, signal);
+        const mask = await this.querySelectionMask(snapshot, filters, filterCtx, signal);
         return this.liveBrowseRows(snapshot.orderedChunks, mask, filters, filterCtx, topK);
     }
 
@@ -4373,7 +4322,7 @@ export class SearchOrchestrator {
         const frame = await this.ensureFrame();
         if (!frame) return [];
         const rows = selectionRowsOf(frame, new Set(files.map(f => f.path)));
-        return fileNameResults(filesWithSelectedRow(files, rows, (await this.querySelectionMask(rows, filters, filterCtx, signal)).mask));
+        return fileNameResults(filesWithSelectedRow(files, rows, await this.querySelectionMask(rows, filters, filterCtx, signal)));
     }
 
     // What a blank search box lists: the files last opened, then the files last modified,
@@ -4458,7 +4407,7 @@ export class SearchOrchestrator {
         }
 
         const { orderedChunks, orderedIds } = frame;
-        const { mask, textScan } = await this.querySelectionMask(frame, parsed.filters, filterCtx, signal);
+        const mask = await this.querySelectionMask(frame, parsed.filters, filterCtx, signal);
         const pinned = selectDirectMatchRows(orderedChunks, pinKeys, row => !mask || mask[row]);
         const pinnedPaths = new Set(pinned.map(p => orderedChunks[p.row].note_path ?? ''));
 
@@ -4535,7 +4484,6 @@ export class SearchOrchestrator {
         entry.totalChunks = orderedChunks.length;
         entry.candidateUnionSize = eligibleRows.length;
         entry.recencyCount = eligibleRows.length;
-        entry.textScan = textScan;
         await this.logger.append(entry);
         return { results, entry };
     }
@@ -4573,7 +4521,7 @@ export class SearchOrchestrator {
         if (rows.length > 0 && filters && filtersNeedNoteText(filters)) {
             // Text filters judge whole notes: read the text of the pinned notes only.
             const noteRows = selectionRowsOf(frame, new Set(rows.map(r => frame.orderedChunks[r.row].note_path)));
-            const passing = pathsWithSelectedRow(noteRows, (await this.querySelectionMask(noteRows, filters, filterCtx, signal)).mask);
+            const passing = pathsWithSelectedRow(noteRows, await this.querySelectionMask(noteRows, filters, filterCtx, signal));
             rows = rows.filter(r => passing.has(frame.orderedChunks[r.row].note_path));
         }
         const hybridByPath = new Map(hybridResults.map(r => [r.note_path, r]));
@@ -4685,7 +4633,7 @@ export class SearchOrchestrator {
         // shrinking orderedChunks — that keeps the BM25 + binary indexes
         // (built over the full corpus) cache-valid across filtered queries.
         // null filters → undefined mask → byte-identical to a no-filter build.
-        const { mask, textScan } = await this.querySelectionMask(frame, filters, filterCtx, signal);
+        const mask = await this.querySelectionMask(frame, filters, filterCtx, signal);
 
         // ---- Filter-only fast path ------------------------------------
         // The query was nothing but operators (e.g. "#meetings", "path:X/*").
@@ -4703,7 +4651,6 @@ export class SearchOrchestrator {
             entry.totalChunks = orderedChunks.length;
             entry.candidateUnionSize = matchedChunks.length;
             entry.recencyCount = matchedChunks.length;
-            entry.textScan = textScan;
             await this.logger.append(entry);
             return { results, entry };
         }
@@ -5030,7 +4977,6 @@ export class SearchOrchestrator {
             bm25Ms: parseFloat(bm25Ms.toFixed(2)),
             bm25CacheHit,
             fusionMs: parseFloat(fusionMs.toFixed(2)),
-            textScan,
             snippetMs: parseFloat(snippetMs.toFixed(2)),
             totalMs: parseFloat(totalMs.toFixed(2)),
             totalChunks: orderedChunks.length,
@@ -6093,12 +6039,6 @@ function filesPassingWithoutIndex(files: readonly TFile[], filters: QueryFilters
 function filesWithSelectedRow(files: readonly TFile[], rows: SelectionRows, mask: boolean[] | undefined): TFile[] {
     const passing = pathsWithSelectedRow(rows, mask);
     return files.filter(f => passing.has(f.path));
-}
-
-// What a query's filters leave. `mask` row i = frame row i; undefined = every row.
-interface Selection {
-    mask: boolean[] | undefined;
-    textScan?: TextScanTiming;      // only when a filter had to read note text
 }
 
 // The live chunks of every note with a selected row, by note path. All live chunks, not

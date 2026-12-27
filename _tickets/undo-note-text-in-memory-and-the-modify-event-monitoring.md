@@ -1,12 +1,13 @@
 ---
+closed_iso: 2026-12-27T13:02:56Z
 replaces: [tid_2492_e, tid_2497_e]
 id: tid_2572_e
 title: "Undo note text in memory and the modify-event monitoring"
-status: open
+status: closed
 deps: []
 links: []
 created_iso: 2026-12-27T13:00:01Z
-status_updated_iso: 2026-12-27T13:00:01Z
+status_updated_iso: 2026-12-27T13:02:56Z
 type: task
 priority: 1
 assignee: CC_WITH-nickolaykondratyev

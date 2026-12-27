@@ -34,7 +34,6 @@ class FakeStore {
     put(value: unknown, key?: string) { this.map.set(this.keyOf(value, key), value); return fakeReq(undefined); }
     get(key: unknown) { return fakeReq(this.map.get(String(key))); }
     getAll() { return fakeReq(Array.from(this.map.values())); }
-    getAllKeys() { return fakeReq(Array.from(this.map.keys())); }
     delete(key: unknown) { this.map.delete(String(key)); return fakeReq(undefined); }
     count() { return fakeReq(this.map.size); }
     openCursor(range?: { lower?: string }) {
@@ -145,12 +144,6 @@ describe('v8 store split — chunk_meta / chunk_body read+write contract', () =>
         await store.putBatch([chunk('a', 'AA'), chunk('b', 'BB'), chunk('c', 'CC')], [vec(1), vec(2), vec(3)]);
         expect(await store.getBodiesByIds(['c', 'a', 'zzz', 'b'])).toEqual(['CC', 'AA', null, 'BB']);
         expect(await store.getBodiesByIds([])).toEqual([]);
-    });
-
-    it('listAllBodies returns every body under its own id', async () => {
-        const { store } = attach();
-        await store.putBatch([chunk('b', 'BB'), chunk('a', 'AA')], [vec(1), vec(2)]);
-        expect([...await store.listAllBodies()].sort()).toEqual([['a', 'AA'], ['b', 'BB']]);
     });
 
     it('getBodiesMap returns present ids only', async () => {

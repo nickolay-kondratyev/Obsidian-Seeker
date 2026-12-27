@@ -1,9 +1,8 @@
 // What the user does in Obsidian (create, edit, rename, delete, open a file) → what
 // search returns. Drives the REAL SeekerPlugin event handlers over the tier-2
 // harness (test-harness/live-session.ts); only Obsidian's event emitters are faked.
-// WHEN a change is indexed: external-change-indexing.test.ts.
-import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { LiveSession } from './test-harness/live-session';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { LiveSession, STRUCTURAL_FLUSH_WAIT_MS } from './test-harness/live-session';
 
 const NOTE = 'note.md';
 const OTHER = 'other.md';
@@ -71,5 +70,44 @@ describe('GIVEN a running plugin and an indexed vault', () => {
     it('WHEN a note is opened THEN opened-after:0d lists it and not the one never opened', async () => {
         session.openNote(NOTE);
         expect(await session.listed('opened-after:0d')).toEqual([NOTE]);
+    });
+
+    describe('AND an edited note the user came back to', () => {
+        beforeEach(async () => {
+            session.openNote(NOTE);
+            session.write(NOTE, 'research log wbrtklmnq half a sen\n');
+            session.openNote(OTHER);
+            await session.settle();
+            session.openNote(NOTE);
+        });
+
+        it('WHEN another note is deleted THEN the half-written note is not indexed with it', async () => {
+            session.unlink('f1.md');
+            await session.wait(STRUCTURAL_FLUSH_WAIT_MS);
+            expect({ edited: await session.notesWithWord('wbrtklmnq'), deletedListed: (await session.listed('filler')).includes('f1.md') })
+                .toEqual({ edited: [], deletedListed: false });
+        });
+
+        it('WHEN the user renames it THEN it is listed under its new path soon', async () => {
+            session.renameOpenNote(NOTE, 'renamed.md', `research log about ${TOKEN}\n`);
+            await session.wait(STRUCTURAL_FLUSH_WAIT_MS);
+            expect(await session.notesWithWord(TOKEN)).toEqual(['renamed.md']);
+        });
+    });
+
+    it('WHEN a note is deleted during a flush THEN it is removed soon after it', async () => {
+        let finishFlush!: () => void;
+        const blocked = new Promise<void>(resolve => { finishFlush = resolve; });
+        vi.spyOn(session.scenario.orch, 'reindexDelta').mockImplementationOnce(async () => {
+            await blocked;
+            return { deletedPaths: 0, deletedChunks: 0, embedded: null, deferredEmbed: 0, sidecarHydrated: 0, carriedOver: 0, committedPaths: [] };
+        });
+        session.unlink('f1.md');
+        await vi.advanceTimersByTimeAsync(STRUCTURAL_FLUSH_WAIT_MS);
+        session.unlink(OTHER);
+        await vi.advanceTimersByTimeAsync(STRUCTURAL_FLUSH_WAIT_MS);
+        finishFlush();
+        await session.wait(STRUCTURAL_FLUSH_WAIT_MS);
+        expect(await session.listed('garden')).not.toContain(OTHER);
     });
 });

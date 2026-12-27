@@ -414,12 +414,21 @@ export function phraseForMatch(text: string): string {
     return words.length === 0 ? '' : ` ${words.join(' ')} `;
 }
 
-// The start that a word must have in the folded text to get the form `word`: all of it but
-// an ending that depluralize (bm25.ts) can have changed. '' (always there) for CJK, which
-// is never folded.
-function precheckStem(word: string): string {
-    if (hasCjk(word)) return '';
-    return foldDiacritics(word).replace(/(?:is|y)$/, '');      // thesis <- theses, country <- countries
+// The most letters at its end in which a word and its phraseForMatch form differ
+// (theses -> thesis).
+const MAX_CHANGED_ENDING = 2;
+
+/**
+ * A fast "no" for one phrase, so that most chunks skip the ~100x slower tokenizing:
+ * false only when `text` cannot contain the phrase. It looks for the start of each word
+ * in the lowercase text without accents. CJK words are not checked (never folded).
+ */
+function phrasePrecheck(phrase: string): (foldedText: string) => boolean {
+    const starts = phrase.trim().split(' ').filter(w => !hasCjk(w)).map(w => {
+        const folded = foldDiacritics(w);
+        return folded.slice(0, Math.max(1, folded.length - MAX_CHANGED_ENDING));
+    });
+    return foldedText => starts.every(start => foldedText.includes(start));
 }
 
 // Unlike foldDiacritics, this also folds a text that contains CJK.
@@ -955,41 +964,6 @@ export function matchesFilters(chunk: ChunkMeta, f: QueryFilters, ctx?: FilterCo
 }
 
 /**
- * The words of each chunk, in the two forms the note-text filters compare. Tokenizing is
- * ~100x slower than a substring check, so each form is made once: pass the same instance
- * to later calls to reuse them.
- */
-export class ChunkWordForms {
-    private readonly phrases = new WeakMap<ChunkMeta, string>();
-    private readonly tokens = new WeakMap<ChunkMeta, string>();
-
-    // phraseForMatch of title + body + link_terms (the link targets cleaned out of the body).
-    // `mayMatch` is a fast check on the folded text; when it says no, the form is not made: null.
-    phraseForm(c: ChunkMeta, body: string | undefined, mayMatch: (folded: string) => boolean): string | null {
-        return this.form(this.phrases, c, body, () => {
-            const raw = `${c.title ?? ''}\n${body ?? ''}\n${c.link_terms ?? ''}`;
-            return mayMatch(foldForPrecheck(raw)) ? phraseForMatch(raw) : null;
-        });
-    }
-
-    // The distinct tokenizeForMatch tokens of title + body, each between spaces.
-    // No substring check first: a token can be joined from parts (gpt-4 -> gpt4).
-    tokenForm(c: ChunkMeta, body: string | undefined): string {
-        return this.form(this.tokens, c, body, () =>
-            ` ${[...new Set(tokenizeForMatch(`${c.title ?? ''}\n${body ?? ''}`))].join(' ')} `);
-    }
-
-    private form<Form extends string | null>(known: WeakMap<ChunkMeta, string>, c: ChunkMeta, body: string | undefined, make: () => Form): Form | string {
-        const found = known.get(c);
-        if (found !== undefined) return found;
-        const form = make();
-        // Without its body the form is incomplete.
-        if (form !== null && body !== undefined) known.set(c, form);
-        return form;
-    }
-}
-
-/**
  * Resolve `-term` negation to the set of note paths to drop. Obsidian's `-`
  * excludes the whole FILE when a term appears in it, so this works note-level:
  * one scan over every chunk, and the moment any chunk of a note contains any
@@ -1008,16 +982,17 @@ export function excludedNotePaths(
     chunks: ChunkMeta[],
     excludeTokens: string[],
     getBody: (chunkId: string) => string | undefined,
-    wordForms = new ChunkWordForms(),
 ): Set<string> {
     const excluded = new Set<string>();
     if (excludeTokens.length === 0) return excluded;
-    const terms = excludeTokens.map(t => ` ${t} `);
+    const terms = new Set(excludeTokens);
     for (const c of chunks) {
         const path = c.note_path ?? '';
         if (excluded.has(path)) continue; // a sibling chunk already excluded this note
-        const tokens = wordForms.tokenForm(c, getBody(c.chunk_id));
-        if (terms.some(t => tokens.includes(t))) excluded.add(path);
+        const text = `${c.title ?? ''}\n${getBody(c.chunk_id) ?? ''}`;
+        for (const tok of tokenizeForMatch(text)) {
+            if (terms.has(tok)) { excluded.add(path); break; }
+        }
     }
     return excluded;
 }
@@ -1031,16 +1006,17 @@ export function notePathsWithAllPhrases(
     chunks: ChunkMeta[],
     phrases: string[],
     getBody: (chunkId: string) => string | undefined,
-    wordForms = new ChunkWordForms(),
 ): Set<string> {
-    const stemsOf = new Map(phrases.map(p => [p, p.trim().split(' ').map(precheckStem)]));
+    const mayContain = new Map(phrases.map(p => [p, phrasePrecheck(p)]));
     const missingByPath = new Map<string, string[]>();
     for (const c of chunks) {
         const path = c.note_path ?? '';
         const missing = missingByPath.get(path) ?? phrases;
         if (missing.length === 0) continue; // sibling chunks already have them all
-        const text = wordForms.phraseForm(c, getBody(c.chunk_id),
-            folded => missing.some(p => stemsOf.get(p)?.every(stem => folded.includes(stem)))) ?? '';
+        const raw = `${c.title ?? ''}\n${getBody(c.chunk_id) ?? ''}\n${c.link_terms ?? ''}`;
+        const folded = foldForPrecheck(raw);
+        const possible = missing.filter(p => mayContain.get(p)?.(folded));
+        const text = possible.length > 0 ? phraseForMatch(raw) : '';
         missingByPath.set(path, missing.filter(p => !text.includes(p)));
     }
     return new Set([...missingByPath].filter(([, missing]) => missing.length === 0).map(([path]) => path));

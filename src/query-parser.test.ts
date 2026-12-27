@@ -8,7 +8,7 @@
 // Seek-specific (the predecessor tests its filter application separately).
 
 import { describe, it, expect } from 'vitest';
-import { parseQuery, compileMatcher, matchesFilters, excludedNotePaths, notePathsWithAllPhrases, ChunkWordForms, folderScopeQuery, resolveRelativeDate, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
+import { parseQuery, compileMatcher, matchesFilters, excludedNotePaths, notePathsWithAllPhrases, folderScopeQuery, resolveRelativeDate, OPENED_TODAY_QUERY, OPENED_LAST_7_DAYS_QUERY } from './query-parser';
 import type { Chunk, ChunkMetadata, QueryFilters, FilterContext } from './types';
 import type { FolderAlias } from './folder-filter';
 
@@ -499,36 +499,10 @@ describe('notePathsWithAllPhrases', () => {
         ['İstanbul', 'trip to istanbul'],
         ['プラン', '東京 プラン'],
         ['a', 'only a word'],
-        ['369', 'tickets 369 and 370'],
-        ['box', 'two boxes'],
-        ['class', 'all classes'],
-        ['movie', 'old movies'],
-        ['oasis', 'green oases'],
-        ['this', 'and this too'],
-        ['y', 'x or y'],
     ])('f:%s passes a note with the text "%s"', (word, body) => {
         const chunk = makeChunk({ note_path: 'n.md', title: '' });
         const phrases = parseQuery(`f:${word}`).filters!.requiredPhrases!;
         expect([...notePathsWithAllPhrases([chunk], phrases, () => body)]).toEqual(['n.md']);
-    });
-});
-
-describe('GIVEN word forms kept from an earlier query', () => {
-    const chunk = makeChunk({ note_path: 'n.md', title: 'Plan' });
-    const phrases = (word: string) => parseQuery(`f:${word}`).filters!.requiredPhrases!;
-
-    it('WHEN the earlier phrase was not in the text THEN a later one is still found', () => {
-        const forms = new ChunkWordForms();
-        notePathsWithAllPhrases([chunk], phrases('zebra'), () => 'red apple', forms);
-        expect([...notePathsWithAllPhrases([chunk], phrases('apple'), () => 'red apple', forms)]).toEqual(['n.md']);
-    });
-
-    it('WHEN the body was missing the first time THEN the note is judged with it later', () => {
-        const forms = new ChunkWordForms();
-        notePathsWithAllPhrases([chunk], phrases('plan'), () => undefined, forms);
-        excludedNotePaths([chunk], ['apple'], () => undefined, forms);
-        expect([notePathsWithAllPhrases([chunk], phrases('apple'), () => 'red apple', forms).size,
-            excludedNotePaths([chunk], ['apple'], () => 'red apple', forms).size]).toEqual([1, 1]);
     });
 });
 

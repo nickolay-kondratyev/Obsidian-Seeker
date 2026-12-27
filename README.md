@@ -28,8 +28,6 @@ Seeker is hybrid search for Obsidian. It combines meaning-based (semantic) searc
 2. In Seeker's settings, click **Build index**. Seeker scans your vault (typically 1–3 minutes; longer for very large vaults).
 3. Click the binoculars icon in the left ribbon (or run the **Search** command) and start typing.
 
-After that, Seeker keeps the index current by itself while Obsidian is open. A new note, or a note changed outside the editor (by sync, git or an AI agent), is indexed after 5 seconds without another change to it; during a bulk change it can take a little longer. The note you are working in is indexed 5 minutes after you leave it, or when you switch to another window.
-
 The first index downloads the embedding model once per device (see [Network use](#network-use)).
 
 ## Commands

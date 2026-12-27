@@ -1387,14 +1387,6 @@ export interface DeltaApplyEntry {
     mutexHoldMs: number;
 }
 
-// Where the time of a note-text filter (`filter:word` / `-term`) went.
-export interface TextScanTiming {
-    candidateNotes: number;    // notes the other filters left
-    candidateChunks: number;
-    readMs: number;            // waiting for bodies that were not in memory
-    matchMs: number;           // judging the text on the main thread
-}
-
 export interface SearchEntry {
     type: 'search';
     timestamp: string;
@@ -1427,8 +1419,6 @@ export interface SearchEntry {
     bm25CacheHit: boolean;
     fusionMs: number;
     snippetMs: number;
-    // Only when the query has a note-text filter.
-    textScan?: TextScanTiming;
     totalMs: number;
     totalChunks: number;
     // Two-stage candidate accounting:
