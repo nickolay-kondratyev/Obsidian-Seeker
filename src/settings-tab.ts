@@ -22,7 +22,7 @@ import type { AltOpenLocation, SidecarIndexLocation, ModelOverride, Pooling, Dty
 import { DEFAULT_ARCHIVE_FOLDER_NAME, DEFAULT_SETTINGS, MATCH_STRENGTH_MIN_NOTES } from './types';
 import { directMatchRuleError, type DirectMatchRule } from './direct-match';
 import { folderAliasError, type FolderAlias } from './folder-filter';
-import { searchAliasErrors, type SearchAlias } from './search-alias';
+import { SEARCH_ALIAS_EXAMPLES, searchAliasErrors, type SearchAlias } from './search-alias';
 import {
     getBackendOverride, setBackendOverride, isWebgpuDemoted, clearWebgpuDemoted, getResolvedBackend, isMobilePlatform,
     type BackendChoice,
@@ -920,10 +920,17 @@ export class SeekerSettingTab extends PluginSettingTab {
     // below; every row's error is repainted on an edit, because two rows can clash.
     private renderSearchAliases(containerEl: HTMLElement): void {
         new Setting(containerEl).setName('Search aliases').setHeading();
-        containerEl.createDiv({
-            cls: 'setting-item-description seeker-search-alias-intro',
-            text: 'Type an alias in the search box and press Ctrl+Space to replace it with its search text. Filters in that text become active: with cth → comm-to-human/, typing cth and Ctrl+Space shows only notes in the comm-to-human folder. Any filter works, for example #project, f:budget or after:7d, and so do plain words.',
-        });
+        const intro = containerEl.createDiv({ cls: 'setting-item-description seeker-search-alias-intro' });
+        intro.createDiv({ text: 'Type an alias in the search box and press Ctrl+Space to replace it with its search text. Filters in that text become active. Examples to copy:' });
+        const examples = intro.createEl('ul');
+        for (const { alias, expansion, meaning } of SEARCH_ALIAS_EXAMPLES) {
+            const item = examples.createEl('li');
+            item.createEl('code', { text: alias });
+            item.appendText(' → ');
+            item.createEl('code', { text: expansion });
+            item.appendText(` shows only notes ${meaning}`);
+        }
+        intro.createDiv({ text: 'Dates are counted from the day you use the alias: 0d is today, 7d the last 7 days, 2w weeks, 3m months, 1y years. opened-after: also lists notes modified in that time, unless you turn that off under Relevance → Advanced relevance settings. Use after: to go by the note’s date instead. One alias can hold several filters and plain words.' });
 
         const errorEls: HTMLElement[] = [];
         const showErrors = () => {

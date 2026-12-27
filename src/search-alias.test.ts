@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
-import { searchAliasErrors, searchAliasExpansion, type SearchAlias } from './search-alias';
+import { SEARCH_ALIAS_EXAMPLES, searchAliasErrors, searchAliasExpansion, type SearchAlias } from './search-alias';
 import { applySearchAlias, serializePill, type PillToken } from './query-field';
 import { Scenario } from './test-harness/scenario';
 
@@ -54,6 +54,15 @@ describe('applySearchAlias — Ctrl+Space in the search box', () => {
             .toEqual({ shown: 'my open question|', pills: [serializePill({ op: 'tag', value: 'b' }), 'filter:reply'] });
     });
 
+    it('turns today into opened-after the current day', () => {
+        expect(expand('today|', [{ alias: 'today', expansion: 'opened-after:0d' }])).toEqual({ shown: '|', pills: ['opened-after:2026-10-30'] });
+    });
+
+    it.each(SEARCH_ALIAS_EXAMPLES)('the settings example $alias → $expansion becomes one filter', example => {
+        const next = expand(`${example.alias}|`, [...SEARCH_ALIAS_EXAMPLES]);
+        expect([next?.shown, next?.pills.length]).toEqual(['|', 1]);
+    });
+
     it.each(['other|', 'cth |', 'c|th', 'xcth|', '|'])('does nothing for %s', marked => {
         expect(expand(marked, [CTH])).toBeNull();
     });
@@ -75,6 +84,15 @@ describe('GIVEN an indexed vault and the alias cth → comm-to-human/', () => {
     it('WHEN the alias is expanded THEN only notes in the folder are listed', async () => {
         const { shown, pills } = expand('zephyrquartz cth|', [CTH])!;
         expect(await paths([...pills, shown.replace('|', '')].join(' '))).toEqual(['comm-to-human/reply.md']);
+    });
+
+    it('WHEN today → opened-after:0d is expanded THEN only notes opened since midnight are listed', async () => {
+        const midnight = new Date().setHours(0, 0, 0, 0);
+        await s.create('late.md', 'zephyrquartz yesterday', midnight - 1);
+        await s.create('early.md', 'zephyrquartz today', midnight);
+        const next = applySearchAlias({ text: 'today', tokens: [] }, 'today'.length, SEARCH_ALIAS_EXAMPLES, Date.now())!;
+        const listed = await paths(next.tokens.map(serializePill).join(' '));
+        expect([listed.includes('early.md'), listed.includes('late.md')]).toEqual([true, false]);
     });
 
     it('WHEN the alias is not expanded THEN it stays a normal word', async () => {

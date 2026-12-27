@@ -12,6 +12,15 @@ export interface SearchAlias {
     expansion: string;  // search text it becomes, e.g. 'comm-to-human/'
 }
 
+// The how-to rows shown above the aliases in the settings.
+export const SEARCH_ALIAS_EXAMPLES: readonly (SearchAlias & { meaning: string })[] = [
+    { alias: 'today', expansion: 'opened-after:0d', meaning: 'opened since the start of today' },
+    { alias: 'week', expansion: 'opened-after:7d', meaning: 'opened in the last 7 days' },
+    { alias: 'cth', expansion: 'comm-to-human/', meaning: 'in the comm-to-human folder' },
+    { alias: 'proj', expansion: '#project', meaning: 'with the tag #project' },
+    { alias: 'bud', expansion: 'f:budget', meaning: 'that contain the word budget' },
+];
+
 // Persisted value → live rows. Keeps blank and invalid rows, so a half-edited row
 // survives a reload; searchAliasExpansion skips them.
 export function searchAliasesFromPersisted(raw: unknown): SearchAlias[] {

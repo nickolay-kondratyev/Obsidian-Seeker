@@ -2318,6 +2318,9 @@
 .seeker-settings .seeker-folder-alias-intro {
     margin-bottom: var(--size-4-2);
 }
+.seeker-settings .seeker-search-alias-intro ul {
+    margin: var(--size-4-1) 0;
+}
 .seeker-settings .seeker-search-alias-error,
 .seeker-settings .seeker-folder-alias-error {
     color: var(--text-error);
